@@ -356,22 +356,22 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             // restart below the running maximum are the only reliable signal
             // when no handshake or teardown was captured; opening a new
             // generation stops the two sessions from being summed as one flow.
-            // A lone SYN on a tuple that has already carried traffic starts a
-            // new session. This is the one reuse signal that needs no sequence
-            // analysis: a retransmitted SYN arrives before any traffic, while a
-            // session reopen always follows it. Captures that contain no SYN at
-            // all cannot be split and are reported as a single generation.
+            // A lone SYN starts a new session when the tuple has already
+            // carried traffic, or when the previous generation was closed by a
+            // captured FIN/RST. A retransmitted SYN arrives before any traffic
+            // and before teardown, so it does not qualify.
             let syn_set = parsed.flags & 0x02 != 0;
             let ack_set = parsed.flags & 0x10 != 0;
             let reopening_syn = syn_set && !ack_set && active.get(&key).is_some_and(|i| {
                 let flow = &flows[*i];
-                flow.packets > 0 && flow.handshake_seen && flow.saw_traffic_after_syn
+                flow.packets > 0
+                    && ((flow.handshake_seen && flow.saw_traffic_after_syn) || flow.closed)
             });
             let make_new = match active.get(&key) {
                 None => true,
-                // Clean teardown followed by a reopen is already covered by
-                // reopening_syn; RST with traffic in the same direction is not
-                // a new-generation signal on its own.
+                // A reopen without a SYN is not split: a retransmission and a
+                // new session are indistinguishable once the handshake and
+                // teardown are both outside the capture.
                 Some(_) => reopening_syn,
             };
             if make_new {
@@ -383,7 +383,9 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
                     key,
                     fin_seen: false,
                     rst_seen_once: false,
-                    handshake_seen: true,
+                    // True only when this generation was opened by a SYN we
+                    // captured; otherwise the handshake lies outside the file.
+                    handshake_seen: false,
                     saw_traffic_after_syn: false,
                     first_frame: frame,
                     last_frame: frame,
@@ -431,6 +433,7 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             let syn = parsed.flags & 2 != 0;
             let fin = parsed.flags & 1 != 0;
             let rst = parsed.flags & 4 != 0;
+            flow.handshake_seen |= syn;
             // Any ACK-without-SYN or payload-bearing segment proves the
             // handshake, if captured at all, is behind us. A SYN that follows
             // is therefore a reopen rather than a retransmitted handshake.
@@ -829,11 +832,32 @@ mod tests {
         let a = [192, 0, 2, 1];
         let b = [198, 51, 100, 2];
         let first = tcp_packet(a, b, 50000, 80, 0x02, &[]);
-        let fin = tcp_packet(a, b, 50000, 80, 0x11, &[]);
+        // Both sides must FIN for the flow to be marked closed; a lone FIN is
+        // correctly treated as a half-close.
+        let client_fin = tcp_packet(a, b, 50000, 80, 0x11, &[]);
+        let server_fin = tcp_packet(b, a, 80, 50000, 0x11, &[]);
         let reopened = tcp_packet(a, b, 50000, 80, 0x02, &[]);
         let root = scratch("reopen");
-        let shapes = flow_shapes(&root, &[first, fin, reopened])?;
-        assert_eq!(shapes, vec![(0, 2), (1, 1)]);
+        let shapes = flow_shapes(&root, &[first, client_fin, server_fin, reopened])?;
+        assert_eq!(shapes, vec![(0, 3), (1, 1)]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn synless_reuse_after_teardown_is_not_split() -> Result<()> {
+        // Honest limitation: with no SYN captured, a reopen is indistinguishable
+        // from a retransmission, so the segments must stay in one generation
+        // rather than being guessed apart.
+        let a = [192, 0, 2, 1];
+        let b = [198, 51, 100, 2];
+        let first = tcp_packet(a, b, 50000, 80, 0x18, b"first");
+        let client_fin = tcp_packet(a, b, 50000, 80, 0x11, &[]);
+        let server_fin = tcp_packet(b, a, 80, 50000, 0x11, &[]);
+        let reused = tcp_packet(a, b, 50000, 80, 0x18, b"second");
+        let root = scratch("synless");
+        let shapes = flow_shapes(&root, &[first, client_fin, server_fin, reused])?;
+        assert_eq!(shapes, vec![(0, 4)]);
         fs::remove_dir_all(root)?;
         Ok(())
     }
