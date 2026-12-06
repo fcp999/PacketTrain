@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 167 passing tests and a deterministic 40-packet
+The fixes are covered by 168 passing tests and a deterministic 40-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -78,9 +78,11 @@ that TShark process, not proof of physical loss or endpoint intent.
   non-zero value and unresolved capture endings remain bounded observations.
 - The corrected raw field is `tcp.window_size_value`; `tcp.window_size` must not
   be shifted again.
-- Remaining gap: track window right edge (`ACK + scaled window`) to distinguish
-  a shrinking raw value from actual window retraction and to identify
-  zero-window probes/updates with explicit TShark fields.
+- Probes, probe ACKs and window updates are now taken from TShark's explicit
+  `tcp.analysis.*` fields and reported alongside the derived episodes, so a
+  probe is named rather than inferred from a sequence-number guess.
+- Remaining gap: track the window right edge (`ACK + scaled window`) to
+  distinguish a shrinking raw value from actual window retraction.
 - Receive-window limitation is not congestion-window limitation. A full receive
   window can limit the sender, but the sender's cwnd is not visible on the wire.
 
@@ -228,7 +230,7 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 167 tests pass when the release indexer is built (162 otherwise); two
+Expected: 168 tests pass when the release indexer is built (162 otherwise); two
 fixture builds have identical SHA-256
 `d09d3409065cd0c05da28085eb9e3c63ed3daf92f2c9a993831a51ca656eb964`;
 capinfos reports 40 packets in strict timestamp order; TShark exposes spurious,

@@ -183,3 +183,20 @@ def test_pauses_point_at_the_episode_they_belong_to():
     for pause in stalls:
         assert pause["window_stall"]["episode_index"] == 0
         assert pause["window_stall"]["episode_probes"] == 3
+
+
+def test_dissector_zero_window_and_probe_evidence_is_reported():
+    packets = build([
+        (1.0, 500, "out", None),
+        (2.0, 0, "out", {"tcp.analysis.zero_window": "1"}),
+        (2.5, 0, "out", {"tcp.analysis.zero_window_probe": "1"}),
+        (3.0, 500, "out", {"tcp.analysis.window_update": "1"}),
+    ])
+    result = window_flow.receiver_window_analysis(packets)
+    dissector = result["dissector"]
+    assert dissector["available"] is True
+    assert dissector["zero_window_count"] == 1
+    assert dissector["probe_count"] == 1
+    assert dissector["window_update_frames"] == [4]
+    # The episode list is still derived from raw advertisements.
+    assert result["episode_count"] == 1

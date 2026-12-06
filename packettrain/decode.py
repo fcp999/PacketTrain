@@ -64,6 +64,14 @@ def parse_rows(lines):
             "spurious_retransmission": bool(p["tcp.analysis.spurious_retransmission"]),
             "out_of_order": bool(p["tcp.analysis.out_of_order"]),
             "previous_segment_not_captured": bool(p["tcp.analysis.lost_segment"]),
+            # TShark's own zero-window classification. Kept separate from the raw
+            # window value so a probe/update can be named rather than inferred
+            # from sequence numbers.
+            "zero_window_flag": bool(p["tcp.analysis.zero_window"]),
+            "zero_window_probe": bool(p["tcp.analysis.zero_window_probe"]),
+            "zero_window_probe_ack": bool(p["tcp.analysis.zero_window_probe_ack"]),
+            "window_update": bool(p["tcp.analysis.window_update"]),
+            "window_full": bool(p["tcp.analysis.window_full"]),
             # Backward-compatible aggregate used by the existing UI. Keep the
             # specific evidence above so analysis does not collapse three
             # different TShark conclusions into one boolean.
