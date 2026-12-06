@@ -184,15 +184,16 @@ def http_objects():
             if indexing.flow_packet_count(path, selected) > MAX_PACKETS:
                 abort(413, "Selected flow exceeds MAX_PACKETS")
             with indexing.extracted_flow(path, selected) as extracted:
-                objects, warnings = extract_http_objects(extracted, 0)
+                objects, warnings, summary = extract_http_objects(extracted, 0)
         else:
-            objects, warnings = extract_http_objects(path, selected)
+            objects, warnings, summary = extract_http_objects(path, selected)
     except KeyError:
         abort(404, "TCP stream not found")
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         abort(422, "HTTP object extraction failed: " + str(exc))
     if object_id is None:
         return jsonify({"stream": selected, "warnings": warnings,
+                        "summary": summary,
                         "max_bytes": MAX_HTTP_EXPORT_BYTES,
                         "objects": [{k: v for k, v in obj.items() if k != "data"} for obj in objects]})
     idx = int(object_id)

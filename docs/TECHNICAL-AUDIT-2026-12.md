@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 168 passing tests and a deterministic 40-packet
+The fixes are covered by 171 passing tests and a deterministic 40-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -165,9 +165,11 @@ that TShark process, not proof of physical loss or endpoint intent.
 - The current HTTP/1 recovery path is binary-safe, sequence-aware, rejects
   conflicting overlap, enforces framing, and supports multiple ordered objects.
 - It correctly fails closed on gaps and unsupported 206 reconstruction.
-- Remaining cases: `HEAD`, informational responses, upgrade/tunnel boundaries,
-  pipelining ambiguity, trailers, multipart ranges, and connection-close bodies
-  when capture termination is not a proven FIN.
+- The extraction result now carries a `summary` (exchange count, methods,
+  statuses, and an explicit reason per skipped exchange), so a `HEAD` response, a
+  truncated body, or a non-GET request is distinguishable from "not HTTP".
+  Informational responses, upgrade/tunnel boundaries, pipelining ambiguity,
+  trailers and multipart ranges remain unsupported.
 - Connection reuse must be represented as many transactions on one TCP stream;
   endpoint tuple or stream ID is not an application transaction identifier.
 - Memory risk remains approximately reassembled stream + decoded body + response
@@ -230,7 +232,7 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 168 tests pass when the release indexer is built (162 otherwise); two
+Expected: 171 tests pass when the release indexer is built (162 otherwise); two
 fixture builds have identical SHA-256
 `d09d3409065cd0c05da28085eb9e3c63ed3daf92f2c9a993831a51ca656eb964`;
 capinfos reports 40 packets in strict timestamp order; TShark exposes spurious,

@@ -15,7 +15,8 @@ def response(body, extra=b"", status=b"200 OK"):
 
 
 def recover(requests, responses, fin=False):
-    return recover_http_objects([(requests, False), (responses, fin)])
+    objects, warnings, summary = recover_http_objects([(requests, False), (responses, fin)])
+    return objects, warnings
 
 
 def test_binary_content_and_filename():
@@ -104,7 +105,8 @@ def test_download_endpoint_returns_binary_attachment(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "PCAP_DIR", tmp_path)
     monkeypatch.setattr(webapp.indexing, "supported", lambda path: False)
     objects, warnings = recover(req(), response(b"\x00\xff"))
-    monkeypatch.setattr(webapp, "extract_http_objects", lambda path, stream: (objects, warnings))
+    monkeypatch.setattr(webapp, "extract_http_objects",
+                        lambda path, stream: (objects, warnings, {"exchanges": 1}))
     client = webapp.app.test_client()
     url = "/api/http-objects?file=sample.pcap&stream=0"
     listing = client.get(url)
@@ -115,3 +117,40 @@ def test_download_endpoint_returns_binary_attachment(monkeypatch, tmp_path):
     assert "attachment" in attachment.headers["Content-Disposition"]
     assert attachment.headers["X-Content-Type-Options"] == "nosniff"
     assert client.get(url + "&object=0&sha256=wrong").status_code == 422
+
+
+def recover_with_summary(requests, responses, fin=False):
+    return recover_http_objects([(requests, False), (responses, fin)])
+
+
+def test_head_response_is_summarised_not_silently_skipped():
+    head = bHTTP/1.1
+
+
+def recover_with_summary(requests, responses, fin=False):
+    return recover_http_objects([(requests, False), (responses, fin)])
+
+
+def test_head_response_is_summarised_not_silently_skipped():
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"
+    objects, warnings, summary = recover_with_summary(req("/f", "HEAD"), head)
+    assert objects == []
+    assert summary["by_method"] == {"HEAD": 1}
+    assert summary["by_status"] == {200: 1}
+    assert "HEAD response has no body by definition" in summary["skipped"]
+
+
+def test_truncated_body_reports_why_nothing_was_exported():
+    body = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort"
+    objects, warnings, summary = recover_with_summary(req(), body)
+    assert objects == []
+    assert any("Content-Length exceeds captured TCP bytes" in key for key in summary["skipped"])
+    assert any("Content-Length exceeds captured TCP bytes" in item for item in warnings)
+
+
+def test_successful_extraction_is_counted():
+    objects, _, summary = recover_with_summary(req(), response(b"hello"))
+    assert len(objects) == 1
+    assert summary["exchanges"] == 1
+    assert summary["by_method"] == {"GET": 1}
+    assert summary["by_status"] == {200: 1}
