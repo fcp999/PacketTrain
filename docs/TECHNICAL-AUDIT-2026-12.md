@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 149 passing tests and a deterministic 30-packet
+The fixes are covered by 150 passing tests and a deterministic 30-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -212,7 +212,7 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 149 tests pass; two fixture builds have identical SHA-256
+Expected: 150 tests pass; two fixture builds have identical SHA-256
 `fec39f02b90139f781fdcad2d5a049a4c5a05cd1fee7b6d5dd409b05a3527ca0`;
 capinfos reports 30 packets in strict timestamp order; TShark exposes spurious,
 fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window

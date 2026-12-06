@@ -117,6 +117,7 @@ def _episodes(advertisements, group, direction, origin):
 
 def _recovery_after(group, direction, after_ms, origin):
     """First non-zero window advertised by ``direction`` after ``after_ms``."""
+    candidates = []
     for candidate in group:
         if _direction_of(candidate) != direction:
             continue
@@ -126,8 +127,8 @@ def _recovery_after(group, direction, after_ms, origin):
         if not candidate.get("window_present"):
             continue
         if candidate.get("window", 0) > 0:
-            return candidate_ms
-    return None
+            candidates.append(candidate_ms)
+    return min(candidates) if candidates else None
 
 
 def receiver_window_analysis(group):

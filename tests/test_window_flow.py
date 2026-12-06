@@ -81,6 +81,17 @@ def test_separate_stalls_are_separate_episodes():
     assert [e["start_ms"] for e in result["episodes"]] == [0.0, 4000.0]
 
 
+def test_recovery_uses_timestamp_order_not_file_order():
+    packets = build([
+        (1.0, 0, "out", None),
+        (3.0, 500, "out", None),
+        (2.0, 500, "out", None),
+    ])
+    result = window_flow.receiver_window_analysis(packets)
+    assert result["episode_count"] == 1
+    assert result["episodes"][0]["duration_ms"] == pytest.approx(1000.0)
+
+
 def test_absent_window_field_is_not_a_stall():
     # Sliced capture: no window field at all. Must not read as zero.
     packets = build([(1.0, None, "out", None), (1.1, None, "out", None)])
