@@ -15,7 +15,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "tcp_edge_cases.pcap"
 @pytest.mark.skipif(shutil.which("tshark") is None, reason="TShark is not installed")
 def test_edge_fixture_matches_expected_transport_story():
     packets = read_capture(FIXTURE)
-    assert len(packets) == 33
+    assert len(packets) == 40
 
     spurious = stream_detail(packets, 0)["retransmissions"]
     assert spurious["verdicts"]["spurious_retransmission"] == 1
@@ -41,3 +41,8 @@ def test_edge_fixture_matches_expected_transport_story():
     asymmetric = stream_detail(packets, 4)["retransmissions"]["visibility"]
     assert asymmetric["one_direction_only"] is True
     assert asymmetric["missing_direction"] == "server"
+
+    coupling = stream_detail(packets, 5)["delayed_ack_nagle"]
+    assert coupling["possible"] is True
+    assert coupling["candidates"][0]["ack_delay_ms"] == pytest.approx(200)
+    assert coupling["candidates"][0]["release_delay_ms"] == pytest.approx(1)

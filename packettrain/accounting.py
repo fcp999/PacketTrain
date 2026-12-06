@@ -15,6 +15,7 @@ from .phases import stream_phases, transport_symptoms
 from .retransmit import retransmission_analysis
 from .rtt import rtt_distribution as build_rtt_distribution
 from .window_flow import receiver_window_analysis
+from .delayed_ack import delayed_ack_nagle_analysis
 
 
 # A rate sample needs enough packets that one scheduling hiccup
@@ -189,6 +190,7 @@ def stream_detail(packets, stream):
                                         (summary["client"], summary["client_port"]))
     transactions = analyze_transactions(group, https, rtt, side)
     spread = build_rtt_distribution(group)
+    delayed_ack = delayed_ack_nagle_analysis(group, mss[0] if mss else 1460)
     return {"summary": summary, "rtt_ms": round(rtt, 2) if rtt is not None else None,
             "rtt_source": source, "capture_side": side, "position": position,
             "accounting": tcp_detail, "phases": phases, "symptoms": symptoms,
@@ -199,6 +201,7 @@ def stream_detail(packets, stream):
             "diagnosis": diagnose(group, transactions, window, rtt, side, spread),
             "exchange_fingerprints": exchange_fingerprints(transactions),
             "retransmissions": retransmission_analysis(group),
+            "delayed_ack_nagle": delayed_ack,
             "receiver_window": window,
             "https": https, "transactions": transactions, "slicing": slicing_report(group),
             "note": "Incoming timestamps are arrival times at the capture point. One-way time is estimated as RTT/2; choose the capture side manually if the handshake is ambiguous."}

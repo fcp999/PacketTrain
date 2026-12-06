@@ -2,7 +2,7 @@
 """Build a deterministic PCAP containing difficult TCP analysis cases.
 
 The capture is intentionally small and uses documentation-only addresses.  It
-contains four independent connections: a spurious retransmission after an ACK,
+contains independent connections: a spurious retransmission after an ACK,
 a fast retransmission after duplicate ACKs, arrival reordering, and a scaled
 receiver zero-window episode with a probe and recovery.
 """
@@ -108,6 +108,18 @@ def build_packets():
     flow.emit(True, "S", flow.cseq, 0, options=[("MSS", 1460), ("WScale", 7)])
     flow.emit(True, "PA", flow.cseq + 1, 0, payload=b"ONE-SIDED-REQUEST-A")
     flow.emit(True, "PA", flow.cseq + 20, 0, payload=b"ONE-SIDED-REQUEST-B")
+
+    # Flow 6: a one-byte write remains unacknowledged for 200 ms, then another
+    # one-byte write follows immediately after the ACK. This timing is
+    # compatible with delayed ACK releasing a Nagle-held write, but is not
+    # proof of either socket policy because application pacing is an alternative.
+    flow = Flow(packets, 41006, 5, 6)
+    flow.handshake()
+    flow.emit(True, "PA", flow.cseq + 1, flow.sseq + 1, payload=b"A")
+    flow.time += 0.199
+    flow.emit(False, "A", flow.sseq + 1, flow.cseq + 2)
+    flow.emit(True, "PA", flow.cseq + 2, flow.sseq + 1, payload=b"B")
+    flow.emit(False, "A", flow.sseq + 1, flow.cseq + 3)
 
     return packets
 

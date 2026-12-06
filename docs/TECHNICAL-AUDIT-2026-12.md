@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 152 passing tests and a deterministic 33-packet
+The fixes are covered by 154 passing tests and a deterministic 40-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -114,13 +114,16 @@ that TShark process, not proof of physical loss or endpoint intent.
 
 ### Delayed ACK and Nagle
 
-- A 40–200 ms pause plus small writes is not proof of delayed-ACK/Nagle
-  interaction. Confirm repeated small client segments, ACK cadence, outstanding
-  unacknowledged bytes, and relief when `TCP_NODELAY` or delayed ACK policy changes.
+- A 40–500 ms pause plus small writes is not proof of delayed-ACK/Nagle
+  interaction. `packettrain/delayed_ack.py` now flags only the full observable
+  sequence: a sub-MSS write, a covering ACK 40–500 ms later, and another
+  sub-MSS write within 10 ms of that ACK.
 - Nagle is a sender policy and delayed ACK is a receiver policy; PCAP reveals
-  their compatible symptom, not socket configuration.
-- Add a diagnostic pattern that requires multiple repetitions and labels the
-  result `possible delayed-ACK/Nagle coupling`.
+  their compatible symptom, not socket configuration. Application pacing,
+  scheduler delay, ACK thinning, and capture timing remain alternatives.
+- Confirm endpoint policy separately with `TCP_NODELAY`, delayed-ACK settings,
+  outstanding unacknowledged bytes, and a change in policy that relieves the
+  timing pattern.
 
 ### Asymmetry, missing packets, and capture artifacts
 
@@ -222,8 +225,8 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
 ```
 
 Expected: 152 tests pass; two fixture builds have identical SHA-256
-`953a598d6c6b352d6059e91f54a3634a772fbe5306ebfebd4e164e2683ff5730`;
-capinfos reports 33 packets in strict timestamp order; TShark exposes spurious,
+`d09d3409065cd0c05da28085eb9e3c63ed3daf92f2c9a993831a51ca656eb964`;
+capinfos reports 40 packets in strict timestamp order; TShark exposes spurious,
 fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window
 evidence on the planned streams. Wireshark's expert view intentionally reports
 three warnings because they are the test story: one preceding-segment gap, one
