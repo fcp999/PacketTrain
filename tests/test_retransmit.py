@@ -57,21 +57,57 @@ def test_repeat_after_duplicate_acks_is_a_retransmission():
     ])
     result = retransmit.retransmission_analysis(packets)
     assert result["verdicts"]["retransmission"] == 1
-    assert result["repeats"][0]["reason"].startswith("repeat ")
+    assert result["repeats"][0]["reason"] == "TShark marked a fast retransmission"
 
 
-def test_early_repeat_without_duplicate_acks_is_reordering():
+def test_early_unlabelled_repeat_stays_ambiguous():
     packets = stream([(1.0, 1000, 1000, {}), (1.05, 1000, 1000, {})])
     result = retransmit.retransmission_analysis(packets)
-    assert result["verdicts"]["reordering"] == 1
-    assert "reordering" in result["repeats"][0]["reason"]
+    assert result["verdicts"]["duplicate_sequence"] == 1
+    assert "without a TShark retransmission" in result["repeats"][0]["reason"]
 
 
-def test_one_sided_repeats_flag_capture_artifact():
+def test_one_sided_repeats_do_not_imply_capture_artifact():
     packets = stream([(1.0, 1000, 1000, {}), (2.0, 1000, 1000, {})])
     result = retransmit.retransmission_analysis(packets)
+    assert result["capture_artifact"] is None
+
+
+def test_spurious_retransmission_is_preserved_as_specific_evidence():
+    packets = stream([
+        (1.0, 1000, 1000, {}),
+        (1.2, 1000, 1000, {"tcp.analysis.spurious_retransmission": "1"}),
+    ])
+    result = retransmit.retransmission_analysis(packets)
+    assert result["verdicts"]["spurious_retransmission"] == 1
+
+
+def test_tshark_retransmission_without_original_flags_capture_gap():
+    packets = stream([
+        (1.0, 1000, 1000, {"tcp.analysis.retransmission": "1"}),
+    ])
+    result = retransmit.retransmission_analysis(packets)
+    assert result["verdicts"]["capture_gap"] == 1
     assert result["capture_artifact"]["suspected"] is True
-    assert result["capture_artifact"]["side"] == "client"
+
+
+def test_partial_overlap_counts_new_tail_as_unique_bytes():
+    packets = stream([(1.0, 1000, 1000, {}), (1.5, 1500, 1000, {})])
+    result = retransmit.retransmission_analysis(packets)
+    client = result["by_direction"]["client"]
+    assert client["unique_bytes"] == 1500
+    assert client["repeated_bytes"] == 500
+
+
+def test_out_of_order_and_sequence_gap_are_reported_without_repeat_bytes():
+    packets = stream([
+        (1.0, 2000, 1000, {"tcp.analysis.lost_segment": "1"}),
+        (1.1, 1000, 1000, {"tcp.analysis.out_of_order": "1"}),
+    ])
+    result = retransmit.retransmission_analysis(packets)
+    assert result["verdicts"]["sequence_gap"] == 1
+    assert result["verdicts"]["out_of_order"] == 1
+    assert result["repeated_bytes"] == 0
 
 
 def test_no_repeats_is_clean():

@@ -59,16 +59,26 @@ def parse_rows(lines):
             "fin": flag_set(p, bits, "tcp.flags.fin", 0x01),
             "rst": flag_set(p, bits, "tcp.flags.reset", 0x04),
             "psh": flag_set(p, bits, "tcp.flags.push", 0x08),
+            "retransmission": bool(p["tcp.analysis.retransmission"]),
+            "fast_retransmission": bool(p["tcp.analysis.fast_retransmission"]),
+            "spurious_retransmission": bool(p["tcp.analysis.spurious_retransmission"]),
+            "out_of_order": bool(p["tcp.analysis.out_of_order"]),
+            "previous_segment_not_captured": bool(p["tcp.analysis.lost_segment"]),
+            # Backward-compatible aggregate used by the existing UI. Keep the
+            # specific evidence above so analysis does not collapse three
+            # different TShark conclusions into one boolean.
             "retrans": any(p[field] for field in (
                 "tcp.analysis.retransmission", "tcp.analysis.fast_retransmission",
                 "tcp.analysis.spurious_retransmission")),
             "dup_ack": bool(p["tcp.analysis.duplicate_ack"]),
             "sack": bool(p["tcp.options.sack_le"]),
-            "window": num(p["tcp.window_size"]),
+            # TShark's tcp.window_size is already scaled. Request the literal
+            # 16-bit header value and apply the negotiated shift exactly once.
+            "window": num(p["tcp.window_size_value"]),
             # Distinguishes "advertised 0" from "field absent": a sliced capture
             # or a non-TCP row leaves the field empty and must not be read as a
             # receiver zero-window stall.
-            "window_present": p["tcp.window_size"] != "",
+            "window_present": p["tcp.window_size_value"] != "",
             "ack_rtt_ms": (decimal(p["tcp.analysis.ack_rtt"]) or 0) * 1000,
             "mss": num(p["tcp.options.mss_val"]),
             "tls_handshake": p["tls.handshake.type"],

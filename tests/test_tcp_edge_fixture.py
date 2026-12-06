@@ -1,0 +1,39 @@
+"""End-to-end comparison of PacketTrain with TShark's fixture dissection."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from packettrain.accounting import stream_detail
+from packettrain.decode import read_capture
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "tcp_edge_cases.pcap"
+
+
+@pytest.mark.skipif(shutil.which("tshark") is None, reason="TShark is not installed")
+def test_edge_fixture_matches_expected_transport_story():
+    packets = read_capture(FIXTURE)
+    assert len(packets) == 30
+
+    spurious = stream_detail(packets, 0)["retransmissions"]
+    assert spurious["verdicts"]["spurious_retransmission"] == 1
+
+    recovery = stream_detail(packets, 1)["retransmissions"]
+    assert recovery["verdicts"]["retransmission"] == 1
+    assert recovery["unique_bytes"] == 300
+    assert recovery["repeated_bytes"] == 100
+
+    reordered = stream_detail(packets, 2)["retransmissions"]
+    assert reordered["verdicts"]["sequence_gap"] == 1
+    assert reordered["verdicts"]["out_of_order"] == 1
+    assert reordered["repeated_bytes"] == 0
+
+    window_flow = stream_detail(packets, 3)
+    assert window_flow["receiver_window"]["episode_count"] == 1
+    assert window_flow["receiver_window"]["episodes"][0]["recovered"] is True
+    reopened = window_flow["accounting"]["window"]["history"][-1]
+    assert reopened["raw"] == 128
+    assert reopened["scale_shift"] == 8
+    assert reopened["scaled"] == 32768

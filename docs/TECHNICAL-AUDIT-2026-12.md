@@ -1,0 +1,222 @@
+# PacketTrain technical audit — December 2026
+
+## Executive result
+
+The application is unusually careful about separating observations from fault
+attribution, but two transport conclusions were materially wrong:
+
+1. `tcp.window_size` from TShark is already scaled. PacketTrain called it raw
+   and shifted it again. The decoder now requests `tcp.window_size_value`, so a
+   raw 32,768 window with shift 7 is 4,194,304, not 536,870,912.
+2. A duplicate sequence range seen quickly without duplicate ACKs was called
+   reordering, while retransmissions in only one direction were called a capture
+   artifact. Neither inference follows from those facts. The analyzer now keeps
+   TShark's retransmission, fast-retransmission, spurious-retransmission,
+   out-of-order, and sequence-gap evidence distinct and leaves unclassified
+   duplicate sequence space ambiguous.
+
+The fixes are covered by 149 passing tests and a deterministic 30-packet
+fixture at `tests/fixtures/tcp_edge_cases.pcap`.
+
+## Evidence standard
+
+- **Observed:** field or byte present in this capture.
+- **Derived:** deterministic calculation from observed fields.
+- **Inference:** interpretation that depends on capture point or endpoint state.
+- **Unknown:** the capture cannot support the conclusion.
+
+PacketTrain should never promote a TShark `tcp.analysis.*` indication above an
+observation. Those fields are dissector judgments based on packets available to
+that TShark process, not proof of physical loss or endpoint intent.
+
+## Review matrix
+
+### Sequence, ACK, loss, and reordering
+
+- Relative 32-bit sequence arithmetic and wraparound handling are present.
+- Unique payload now uses exact interval-union accounting, including the new
+  tail of a partially overlapping retransmission.
+- Explicit spurious, fast-retransmission, out-of-order, and preceding-gap
+  evidence is preserved instead of collapsed into `retrans=True`.
+- A repeated range without dissector evidence is reported as
+  `duplicate_sequence`; possible causes include retransmission, SPAN duplication,
+  replay, or a capture artifact.
+- A labelled retransmission whose original is absent is `capture_gap`; capture
+  start, asymmetry, and loss at the observation point remain alternatives.
+- Remaining gap: ACK/SACK recovery uses booleans, not a byte-range scoreboard.
+  PacketTrain cannot yet show which holes each SACK block covers, DSACK evidence,
+  SACK reneging, or whether a retransmission filled a reported hole.
+- Remaining gap: RACK/TLP cannot be proven from a single capture. A probable TLP
+  can be described only as a one-segment tail probe with timing consistent with
+  RFC 8985; label it an inference.
+
+### Duplicate ACK and SACK interpretation
+
+- Duplicate ACK and SACK presence are visible and frame-linked.
+- Do not count every repeated ACK number as a duplicate ACK: window updates,
+  keepalives, reordering, and ACKs carrying new SACK information have different
+  semantics. Continue relying on explicit decoder evidence until a local ACK
+  classifier exists.
+- Add `tcp.options.sack_re` as well as `sack_le`, preserve all block edges, and
+  normalize blocks in sequence space. Detect DSACK when the first block is below
+  cumulative ACK or duplicates a previously acknowledged range.
+- Never declare packet loss solely because a SACK block exposes a gap. The
+  missing range may arrive out of order, be absent only from the capture, or be
+  reneged later.
+
+### Receiver window and scaling
+
+- Each direction's SYN option determines its own shift; SYN/SYN-ACK window
+  values remain unscaled.
+- Absence of the option on an observed SYN means shift zero. Absence of the SYN
+  means unknown, not zero.
+- Zero-window episodes are coalesced until the same endpoint advertises a
+  non-zero value and unresolved capture endings remain bounded observations.
+- The corrected raw field is `tcp.window_size_value`; `tcp.window_size` must not
+  be shifted again.
+- Remaining gap: track window right edge (`ACK + scaled window`) to distinguish
+  a shrinking raw value from actual window retraction and to identify
+  zero-window probes/updates with explicit TShark fields.
+- Receive-window limitation is not congestion-window limitation. A full receive
+  window can limit the sender, but the sender's cwnd is not visible on the wire.
+
+### RTT
+
+- Handshake-leg timing is useful for capture-side inference when one leg is
+  orders of magnitude shorter, but server SYN processing and delayed final ACK
+  can make intermediate captures ambiguous.
+- `tcp.analysis.ack_rtt` is a decoder-matched sample; retransmitted data invokes
+  Karn ambiguity and must not create a clean RTT sample.
+- Report sample count, exclusions, median, tail, and capture timestamp precision.
+- Current `rtt.py` rejects an ACK-RTT sample after a five-second inter-packet
+  idle. That is conservative but not theoretically required: ACK RTT already
+  refers to a matched segment, while the preceding capture packet may be
+  unrelated. Future work should reject based on ambiguity of the matched segment,
+  not adjacency to the previous frame.
+- ACK compression can produce implausibly tight ACK trains and bursty delivery;
+  packet-pair spacing is not path capacity without capture-point controls.
+
+### Application response time and attribution
+
+- Plain HTTP/1 can support request-end to first-response-byte and response-span
+  measurements when framing is complete and request/response order is known.
+- TLS exchange rows are directional ciphertext turns, not transactions.
+  HTTP/2 multiplexing, TLS 1.3 handshake records, 0-RTT, tickets, alerts, and
+  coalesced records can all violate one-request/one-response assumptions.
+- At a client-side capture, subtracting one RTT from observed request-to-response
+  wait is only a lower-bound service estimate. RTT is variable and request bytes
+  may serialize over multiple flights.
+- At a server-side capture, request-last-byte to response-first-byte is closer to
+  server residence time but still includes kernel scheduling, proxying, and the
+  location of the capture hook.
+- A single midpoint capture cannot uniquely split client, server, forward-path,
+  and reverse-path delay. Report bounds and required corroboration instead.
+
+### Delayed ACK and Nagle
+
+- A 40–200 ms pause plus small writes is not proof of delayed-ACK/Nagle
+  interaction. Confirm repeated small client segments, ACK cadence, outstanding
+  unacknowledged bytes, and relief when `TCP_NODELAY` or delayed ACK policy changes.
+- Nagle is a sender policy and delayed ACK is a receiver policy; PCAP reveals
+  their compatible symptom, not socket configuration.
+- Add a diagnostic pattern that requires multiple repetitions and labels the
+  result `possible delayed-ACK/Nagle coupling`.
+
+### Asymmetry, missing packets, and capture artifacts
+
+- A flow carrying data in one direction normally has retransmissions in that
+  same direction. One-sided recovery is not an asymmetry test.
+- Stronger evidence includes an entire missing ACK direction, impossible ACKs
+  for unseen bytes, TShark preceding-gap indicators, capture-drop counters,
+  SPAN deduplication signatures, and conflicting simultaneous observations.
+- TSO/GSO can expose payload far above MSS on transmit-side captures; GRO/LRO
+  can coalesce receive records. Bad checksums before NIC completion and large
+  records are capture-location artifacts, not malformed wire packets.
+- Surface capinfos drop counters, interface metadata, snaplen, timestamp
+  resolution, and monotonicity before transport diagnosis.
+
+### TLS
+
+- Visible ClientHello/ServerHello, SNI, offered ALPN, record direction, and
+  handshake timing are useful observations.
+- Offered ALPN is not negotiated ALPN. ECH can hide SNI. TLS 1.3 outer type 23
+  can carry encrypted handshake or application content.
+- Add optional TLS key-log support in an isolated analysis path. It would allow
+  confirmed HTTP/2 stream IDs and transaction timing without pretending
+  ciphertext sizes are application boundaries.
+- Distinguish full handshake, resumption, HelloRetryRequest, 0-RTT, and capture
+  beginning after the hello.
+
+### HTTP object recovery and connection reuse
+
+- The current HTTP/1 recovery path is binary-safe, sequence-aware, rejects
+  conflicting overlap, enforces framing, and supports multiple ordered objects.
+- It correctly fails closed on gaps and unsupported 206 reconstruction.
+- Remaining cases: `HEAD`, informational responses, upgrade/tunnel boundaries,
+  pipelining ambiguity, trailers, multipart ranges, and connection-close bodies
+  when capture termination is not a proven FIN.
+- Connection reuse must be represented as many transactions on one TCP stream;
+  endpoint tuple or stream ID is not an application transaction identifier.
+- Memory risk remains approximately reassembled stream + decoded body + response
+  buffers per concurrent request. Add a global export concurrency semaphore and
+  stream large bodies to bounded temporary storage.
+
+### Fingerprinting and NAT
+
+- SYN option order, MSS, shift, timestamps, initial window, and TTL create a
+  passive candidate signature, not an operating-system identification.
+- Middleboxes, SYN proxies, MSS clamping, virtualization, and stack tuning alter
+  signatures. Keep confidence low unless several independent fields agree.
+- A private address, TTL, or port choice does not prove NAT. NAT requires
+  cross-vantage tuple transformation, protocol payload evidence, or known
+  topology. PacketTrain should say `NAT-compatible`, not `NAT detected`, from a
+  single ordinary TCP capture.
+
+### Performance and memory
+
+- The Rust classic-PCAP Ethernet index limits full-capture scans and extracts a
+  selected flow before TShark; this is the strongest scalability feature.
+- PCAPNG and non-Ethernet captures still take the bounded TShark fallback.
+- Retransmission interval accounting now uses a fast append path and binary
+  search for disordered ranges; avoid a quadratic pairwise overlap scan.
+- TShark field output is still materialized as Python text for selected flows.
+  Keep `MAX_PACKETS`, subprocess timeout, and output-size controls explicit.
+- Cache identity based on name, size, and mtime is fast but not content-strong.
+  A same-size in-place rewrite preserving mtime could reuse stale data; add a
+  sampled or full content hash where adversarial replacement matters.
+
+## Differentiating capabilities worth building
+
+1. Byte-range ACK/SACK scoreboard with DSACK, reneging, recovery epochs, and
+   evidence-linked retransmission outcomes.
+2. Capture-quality scorecard before diagnosis: asymmetry, slicing, offload,
+   timestamp precision, drops, SPAN duplication, and checksum context.
+3. Counterfactual latency bounds: observed wait, minimum network component,
+   server-residence bound, and uncertainty interval instead of one point value.
+4. Multi-vantage packet matching with clock-offset estimation and NAT/proxy
+   transformation evidence.
+5. RACK/TLP-compatible timing view showing send time, ACK time, reordering
+   window, and tail probes without asserting hidden kernel state.
+6. TLS key-log and HTTP/2 stream-aware analysis; QUIC Initial decryption and
+   packet-number-space loss analysis.
+7. BDP/window/capture-offload consistency checks that explain why apparent
+   throughput ceilings disagree.
+
+## Verification
+
+```bash
+python3 -m pytest -q
+python3 tests/fixtures/build_tcp_edge_cases.py
+capinfos tests/fixtures/tcp_edge_cases.pcap
+tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
+  -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
+```
+
+Expected: 149 tests pass; two fixture builds have identical SHA-256
+`fec39f02b90139f781fdcad2d5a049a4c5a05cd1fee7b6d5dd409b05a3527ca0`;
+capinfos reports 30 packets in strict timestamp order; TShark exposes spurious,
+fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window
+evidence on the planned streams. Wireshark's expert view intentionally reports
+three warnings because they are the test story: one preceding-segment gap, one
+out-of-order segment, and one zero-window advertisement. It reports no checksum
+failure.

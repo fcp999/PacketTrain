@@ -180,3 +180,14 @@ pip install -r requirements.txt pytest
 pytest -q
 PCAP_DIR=./pcaps python app.py
 ```
+
+`python3 -m pytest -q` is the most portable invocation when a system `pytest`
+launcher does not place the repository root on `sys.path`.
+
+The deterministic transport edge-case fixture can be rebuilt with
+`python3 tests/fixtures/build_tcp_edge_cases.py`. It covers spurious and fast
+retransmission, duplicate ACK/SACK recovery, out-of-order arrival, sequence
+gaps, zero-window recovery, and independent window scaling. See
+`docs/TECHNICAL-AUDIT-2026-12.md` and
+`docs/ADVANCED-TCP-TROUBLESHOOTING.md` for the verification results and evidence
+standards.

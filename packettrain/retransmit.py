@@ -17,12 +17,9 @@ Sequence space is handled relative to each direction's initial sequence number,
 so 32-bit wraparound does not corrupt the comparisons.
 """
 
-from .accounting_tcp import SEQ_SPACE, initial_sequence, relative, unique_payload
+from bisect import bisect_left
 
-# A retransmission whose original arrived within this window, while later
-# sequence space was already acknowledged, is most likely a reordering artifact
-# rather than loss: the receiver had already signalled the gap.
-REORDER_WINDOW_MS = 200.0
+from .accounting_tcp import SEQ_SPACE, initial_sequence, relative
 
 # Fewer repeated segments than this and the "analysis" is describing noise.
 MIN_MEANINGFUL_RETRANS = 1
@@ -55,6 +52,11 @@ def _segments(packets, from_client):
             "end": start + p["length"],
             "length": p["length"],
             "repeat": bool(p.get("retrans")),
+            "retransmission": bool(p.get("retransmission")),
+            "fast_retransmission": bool(p.get("fast_retransmission")),
+            "spurious_retransmission": bool(p.get("spurious_retransmission")),
+            "out_of_order": bool(p.get("out_of_order")),
+            "previous_segment_not_captured": bool(p.get("previous_segment_not_captured")),
             "sack": bool(p.get("sack")),
             "seq": p["seq"] % SEQ_SPACE,
         })
@@ -66,6 +68,36 @@ def _overlap(first, second):
     return max(0, min(first["end"], second["end"]) - max(first["start"], second["start"]))
 
 
+def _merge_range(covered, start, end):
+    """Add one interval to a sorted, non-overlapping interval list."""
+    if not covered or start > covered[-1][1]:
+        covered.append((start, end))
+        return covered
+    index = bisect_left(covered, (start,))
+    if index and covered[index - 1][1] >= start:
+        index -= 1
+    stop = index
+    left, right = start, end
+    while stop < len(covered) and covered[stop][0] <= right:
+        left = min(left, covered[stop][0])
+        right = max(right, covered[stop][1])
+        stop += 1
+    covered[index:stop] = [(left, right)]
+    return covered
+
+
+def _covered_bytes(covered, start, end):
+    index = bisect_left(covered, (start,))
+    if index and covered[index - 1][1] > start:
+        index -= 1
+    total = 0
+    while index < len(covered) and covered[index][0] < end:
+        left, right = covered[index]
+        total += max(0, min(end, right) - max(start, left))
+        index += 1
+    return total
+
+
 def _first_transmissions(segments):
     """Split segments into first transmissions and repeats.
 
@@ -75,59 +107,57 @@ def _first_transmissions(segments):
     new data, and the label cannot say how much.
     """
     covered = []
+    prior_segments = []
     firsts = []
     repeats = []
     for segment in segments:
-        duplicate_bytes = sum(_overlap(segment, prior) for prior in covered)
-        # Overlapping priors can double-count, so clamp to the segment size.
-        duplicate_bytes = min(duplicate_bytes, segment["length"])
-        if duplicate_bytes:
+        duplicate_bytes = _covered_bytes(covered, segment["start"], segment["end"])
+        overlapping = [prior for prior in prior_segments if _overlap(segment, prior)]
+        # A dissector-labelled retransmission with no captured original is
+        # important evidence of a capture gap. It must not silently become a
+        # first transmission merely because the earlier bytes are absent.
+        if duplicate_bytes or segment["repeat"]:
+            original = max(overlapping, key=lambda prior: _overlap(segment, prior),
+                           default=None)
             repeats.append({**segment,
                             "repeat_bytes": duplicate_bytes,
-                            "new_bytes": segment["length"] - duplicate_bytes})
+                            "new_bytes": segment["length"] - duplicate_bytes,
+                            "original_frame": original["frame"] if original else None,
+                            "original_time_ms": original["time_ms"] if original else None})
         else:
-            firsts.append(segment)
-        covered.append(segment)
+            firsts.append({**segment, "repeat_bytes": 0, "new_bytes": segment["length"]})
+        covered = _merge_range(covered, segment["start"], segment["end"])
+        prior_segments.append(segment)
     return firsts, repeats
 
 
-def _classify(repeat, firsts, ordered):
-    """Decide whether a repeat is reordering, capture artifact, or real loss."""
-    overlapping = [s for s in firsts if _overlap(s, repeat)]
-    if not overlapping:
-        return "unknown", "no earlier transmission of this sequence space was captured"
+def _classify(repeat, ordered):
+    """Classify only as specifically as the capture evidence permits."""
+    if repeat["spurious_retransmission"]:
+        return "spurious_retransmission", (
+            "TShark marked this repeat spurious (sequence space was already acknowledged)")
+    if repeat["out_of_order"]:
+        return "out_of_order", "TShark marked this segment out of order"
+    if repeat["original_frame"] is None:
+        return "capture_gap", (
+            "TShark marked a retransmission but the earlier transmission is absent "
+            "from this capture")
 
-    original = max(overlapping, key=lambda s: _overlap(s, repeat))
-    gap_ms = (repeat["time_ms"] - original["time_ms"]) if (
-        repeat["time_ms"] is not None and original["time_ms"] is not None) else None
-
-    # A repeat that overtook the original -- arrived before the copy it
-    # duplicates -- is arrival reordering, not sender recovery.
-    if gap_ms is not None and gap_ms < 0:
-        return "reordering", (
-            f"duplicate arrived {abs(gap_ms):.1f} ms before the original record, "
-            "so arrival order differs from send order")
-
-    # A repeat arriving inside the reorder window, with no duplicate ACK that
-    # would trigger fast retransmit, is more likely the duplicate caused by
-    # reordering than a recovery action.
-    if gap_ms is not None and gap_ms <= REORDER_WINDOW_MS:
-        duplicate_acks = sum(
-            1 for p in ordered
-            if p.get("dup_ack")
-            and original["time_ms"] is not None
-            and p.get("ts") is not None
-            and original["time_ms"] <= round((p["ts"] - min(
-                q["ts"] for q in ordered if q.get("ts") is not None)) * 1000.0, 3)
-            <= repeat["time_ms"])
-        if not duplicate_acks:
-            return "reordering", (
-                f"repeat {gap_ms:.1f} ms after the original with no duplicate ACKs "
-                "in between, which is consistent with reordering")
-
-    return "retransmission", (
-        f"repeat {gap_ms:.1f} ms after the original" if gap_ms is not None
-        else "repeat after the original")
+    gap_ms = (repeat["time_ms"] - repeat["original_time_ms"]) if (
+        repeat["time_ms"] is not None and repeat["original_time_ms"] is not None) else None
+    duplicate_acks = sum(1 for packet in ordered if packet.get("dup_ack"))
+    if repeat["fast_retransmission"]:
+        return "retransmission", "TShark marked a fast retransmission"
+    if repeat["retransmission"] or repeat["repeat"]:
+        return "retransmission", (
+            f"TShark marked a retransmission {gap_ms:.1f} ms after the captured original"
+            if gap_ms is not None else "TShark marked a retransmission")
+    return "duplicate_sequence", (
+        f"sequence bytes repeated {gap_ms:.1f} ms after the original without a "
+        f"TShark retransmission classification ({duplicate_acks} duplicate ACKs captured)"
+        if gap_ms is not None else
+        "sequence bytes repeated without enough evidence to distinguish retransmission, "
+        "SPAN duplication, or another capture artifact")
 
 
 def retransmission_analysis(group):
@@ -142,15 +172,20 @@ def retransmission_analysis(group):
     }
 
     totals = {}
-    verdicts = {"retransmission": 0, "reordering": 0, "unknown": 0}
+    verdicts = {name: 0 for name in (
+        "retransmission", "spurious_retransmission", "out_of_order",
+        "duplicate_sequence", "capture_gap", "sequence_gap")}
     captured_frames = []
+    capture_gap_sides = []
     for direction, segments in by_direction.items():
         firsts, repeats = _first_transmissions(segments)
-        sent_bytes = sum(s["length"] for s in firsts)
+        sent_bytes = sum(s["new_bytes"] for s in [*firsts, *repeats])
         repeated_bytes = sum(r["repeat_bytes"] for r in repeats)
         for repeat in repeats:
-            verdict, reason = _classify(repeat, firsts, group)
+            verdict, reason = _classify(repeat, group)
             verdicts[verdict] += 1
+            if verdict == "capture_gap":
+                capture_gap_sides.append(direction)
             repeat["verdict"] = verdict
             repeat["reason"] = reason
             if len(captured_frames) < 20:
@@ -161,6 +196,28 @@ def retransmission_analysis(group):
                     "reason": reason,
                     "repeat_bytes": repeat["repeat_bytes"],
                     "new_bytes": repeat["new_bytes"],
+                })
+        # Out-of-order and gap indicators often occur on first-seen sequence
+        # ranges rather than repeats. Preserve them as sequence-analysis events
+        # without inflating retransmission byte counts.
+        recorded = {item["frame"] for item in captured_frames}
+        for segment in segments:
+            if segment["frame"] in recorded:
+                continue
+            if segment["out_of_order"]:
+                verdict, reason = "out_of_order", "TShark marked this segment out of order"
+            elif segment["previous_segment_not_captured"]:
+                verdict, reason = "sequence_gap", (
+                    "TShark observed higher sequence space before the preceding range; "
+                    "later packets may distinguish reordering from an unobserved segment")
+            else:
+                continue
+            verdicts[verdict] += 1
+            if len(captured_frames) < 20:
+                captured_frames.append({
+                    "frame": segment["frame"], "direction": direction,
+                    "verdict": verdict, "reason": reason,
+                    "repeat_bytes": 0, "new_bytes": segment["length"],
                 })
         totals[direction] = {
             "records": len(segments),
@@ -175,20 +232,16 @@ def retransmission_analysis(group):
                                  if sent_bytes + repeated_bytes else 0.0),
         }
 
-    # One-sided repeats: a direction repeat with no repeat in the other
-    # direction is the classic signature of a capture point that only saw one
-    # half of the path, rather than the network losing data.
     client_repeats = totals["client"]["repeats"]
     server_repeats = totals["server"]["repeats"]
     artifact = None
-    if (client_repeats or server_repeats) and not (client_repeats and server_repeats):
-        side = "client" if client_repeats else "server"
+    if capture_gap_sides:
         artifact = {
             "suspected": True,
-            "side": side,
-            "detail": (f"repeats appear only in the {side} direction; a capture at "
-                       "one endpoint commonly records the first transmission as "
-                       "missing rather than lost"),
+            "side": capture_gap_sides[0],
+            "detail": (f"{len(capture_gap_sides)} dissector-labelled retransmission(s) "
+                       "have no captured original; capture start, asymmetry, or packet "
+                       "loss at the capture point are alternatives"),
         }
 
     repeated_total = totals["client"]["repeated_bytes"] + totals["server"]["repeated_bytes"]
@@ -203,9 +256,10 @@ def retransmission_analysis(group):
                              if unique_total + repeated_total else 0.0),
         "repeats": captured_frames,
         "capture_artifact": artifact,
-        "meaningful": (client_repeats + server_repeats) >= MIN_MEANINGFUL_RETRANS,
+        "meaningful": ((client_repeats + server_repeats) >= MIN_MEANINGFUL_RETRANS
+                       or any(verdicts[name] for name in ("out_of_order", "sequence_gap"))),
         "does_not_prove": (
             "A repeat shows sequence space was sent twice. Whether the cause was "
-            "loss, reordering or the capture point is stated per repeat and is a "
-            "judgement from timing, not a proof."),
+            "loss, reordering or the capture point is stated per repeat only when "
+            "explicit evidence supports it; otherwise the result remains ambiguous."),
     }

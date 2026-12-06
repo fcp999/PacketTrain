@@ -24,7 +24,7 @@ def build(frames):
     for index, (ts, window, direction, flags) in enumerate(frames):
         merged = {"frame.time_epoch": str(ts)}
         if window is not None:
-            merged["tcp.window_size"] = str(window)
+            merged["tcp.window_size_value"] = str(window)
         merged.update(flags or {})
         lines.append(row(index + 1, ts, 1, 1000 + index * 100, 0, merged))
     packets = packettrain.parse_rows(lines)
