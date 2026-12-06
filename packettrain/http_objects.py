@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import zlib
 from email.message import Message
 from urllib.parse import unquote, urlsplit
@@ -20,6 +21,13 @@ from flask import abort
 from .config import MAX_PACKETS
 
 MAX_HTTP_EXPORT_BYTES = int(os.environ.get("MAX_HTTP_EXPORT_BYTES", str(512 * 1024**2)))
+
+# Concurrent exports each hold the reassembled stream, the decoded body, and the
+# response copy, so one large recovery can use several times the object size.
+# Bound how many recoveries may run at once; waiters get a clear 503 instead of
+# the process being driven into swap.
+MAX_CONCURRENT_HTTP_EXPORTS = int(os.environ.get("MAX_CONCURRENT_HTTP_EXPORTS", "2"))
+_EXPORT_SLOTS = threading.BoundedSemaphore(max(1, MAX_CONCURRENT_HTTP_EXPORTS))
 MAX_HEADER = 64 * 1024
 MAX_OBJECTS = 256
 
@@ -361,6 +369,25 @@ def recover_http_objects(directions, limit=MAX_HTTP_EXPORT_BYTES):
 
 
 def extract_http_objects(path, stream):
+    """Recover objects with a bounded number of concurrent exports.
+
+    Raises ``ExportsBusy`` when every slot is taken so the caller can return an
+    explicit 503 rather than queueing unbounded work.
+    """
+    if not _EXPORT_SLOTS.acquire(blocking=False):
+        raise ExportsBusy(
+            f"Another HTTP export is in progress ({MAX_CONCURRENT_HTTP_EXPORTS} allowed). Try again shortly.")
+    try:
+        return _extract_http_objects(path, stream)
+    finally:
+        _EXPORT_SLOTS.release()
+
+
+class ExportsBusy(RuntimeError):
+    """Too many concurrent HTTP exports for this process."""
+
+
+def _extract_http_objects(path, stream):
     try:
         directions, warnings = read_directions(path, stream)
         objects, notes, summary = recover_http_objects(directions)

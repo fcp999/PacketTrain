@@ -1,4 +1,5 @@
 import gzip
+import threading
 
 import pytest
 
@@ -154,3 +155,30 @@ def test_successful_extraction_is_counted():
     assert summary["exchanges"] == 1
     assert summary["by_method"] == {"GET": 1}
     assert summary["by_status"] == {200: 1}
+
+
+def test_concurrent_exports_are_bounded_and_slots_release(monkeypatch, tmp_path):
+    from packettrain import http_objects
+
+    monkeypatch.setattr(http_objects, "_EXPORT_SLOTS", threading.BoundedSemaphore(1))
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_extract(path, stream):
+        entered.set()
+        release.wait(5)
+        return [], [], {"exchanges": 0}
+
+    monkeypatch.setattr(http_objects, "_extract_http_objects", slow_extract)
+    holder = threading.Thread(
+        target=lambda: http_objects.extract_http_objects(tmp_path / "a.pcap", 0))
+    holder.start()
+    assert entered.wait(5), "first export did not start"
+    with pytest.raises(http_objects.ExportsBusy):
+        http_objects.extract_http_objects(tmp_path / "b.pcap", 0)
+    release.set()
+    holder.join(5)
+    # Slot must be released so a later export can proceed.
+    monkeypatch.setattr(http_objects, "_extract_http_objects",
+                        lambda path, stream: ([], [], {"exchanges": 0}))
+    assert http_objects.extract_http_objects(tmp_path / "c.pcap", 0)[2] == {"exchanges": 0}

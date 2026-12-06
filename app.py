@@ -20,7 +20,8 @@ from packettrain.decode import (decimal, flag_bits, flag_set, num, parse_rows,
                                read_capture, read_capture_with_follow, slicing_report)
 from packettrain.https import analyze_https
 from packettrain.cross_capture import activity_timeline, compare_streams
-from packettrain.http_objects import extract_http_objects, MAX_HTTP_EXPORT_BYTES
+from packettrain.http_objects import (extract_http_objects, ExportsBusy,
+                                         MAX_HTTP_EXPORT_BYTES)
 from packettrain.payload import (CONVERSATION_PREVIEW_BYTES, MAX_CONVERSATION_PAGE_BYTES,
                                  conversation_from_follow_output, decode_conversation, decode_segment)
 from packettrain.accounting_tcp import tcp_accounting
@@ -189,6 +190,8 @@ def http_objects():
             objects, warnings, summary = extract_http_objects(path, selected)
     except KeyError:
         abort(404, "TCP stream not found")
+    except ExportsBusy as exc:
+        abort(503, str(exc))
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         abort(422, "HTTP object extraction failed: " + str(exc))
     if object_id is None:
