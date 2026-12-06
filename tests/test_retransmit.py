@@ -119,6 +119,14 @@ def test_no_repeats_is_clean():
     assert result["meaningful"] is False
 
 
+def test_one_observed_direction_is_reported_without_attribution():
+    packets = stream([(1.0, 1000, 1000, {}), (1.1, 2000, 1000, {})])
+    result = retransmit.retransmission_analysis(packets)
+    assert result["visibility"]["one_direction_only"] is True
+    assert result["visibility"]["missing_direction"] == "server"
+    assert "does not identify" in result["visibility"]["limitation"]
+
+
 def test_sequence_wraparound_does_not_create_false_repeats():
     # ISN near 2^32: a segment crossing the boundary must not look like a repeat.
     isn = (1 << 32) - 500

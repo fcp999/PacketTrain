@@ -166,6 +166,19 @@ def retransmission_analysis(group):
     ``group`` is one stream's packet list, already carrying ``direction``.
     """
     payload = _payload_by_direction(group)
+    packet_counts = {
+        "client": sum(p.get("direction") == "out" for p in group),
+        "server": sum(p.get("direction") == "in" for p in group),
+    }
+    visibility = {
+        "packet_counts": packet_counts,
+        "one_direction_only": bool(packet_counts["client"] == 0) ^ bool(packet_counts["server"] == 0),
+        "missing_direction": ("client" if packet_counts["client"] == 0 else
+                              "server" if packet_counts["server"] == 0 else None),
+        "limitation": ("One observed direction can result from capture placement, "
+                       "asymmetric routing, filtering, capture loss, or a genuinely "
+                       "one-way/incomplete exchange; it does not identify which cause."),
+    }
     by_direction = {
         "client": _segments(payload["client"], True),
         "server": _segments(payload["server"], False),
@@ -255,6 +268,7 @@ def retransmission_analysis(group):
         "repeated_percent": (round(100.0 * repeated_total / (unique_total + repeated_total), 2)
                              if unique_total + repeated_total else 0.0),
         "repeats": captured_frames,
+        "visibility": visibility,
         "capture_artifact": artifact,
         "meaningful": ((client_repeats + server_repeats) >= MIN_MEANINGFUL_RETRANS
                        or any(verdicts[name] for name in ("out_of_order", "sequence_gap"))),

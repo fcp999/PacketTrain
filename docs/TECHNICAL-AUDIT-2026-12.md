@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 150 passing tests and a deterministic 30-packet
+The fixes are covered by 151 passing tests and a deterministic 33-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -134,6 +134,10 @@ that TShark process, not proof of physical loss or endpoint intent.
   records are capture-location artifacts, not malformed wire packets.
 - Surface capinfos drop counters, interface metadata, snaplen, timestamp
   resolution, and monotonicity before transport diagnosis.
+- PacketTrain now reports per-direction packet counts and a factual
+  `one_direction_only`/`missing_direction` visibility result. It explicitly
+  leaves capture placement, asymmetric routing, filtering, capture loss, and an
+  incomplete exchange as alternatives.
 
 ### TLS
 
@@ -212,9 +216,9 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 150 tests pass; two fixture builds have identical SHA-256
-`fec39f02b90139f781fdcad2d5a049a4c5a05cd1fee7b6d5dd409b05a3527ca0`;
-capinfos reports 30 packets in strict timestamp order; TShark exposes spurious,
+Expected: 151 tests pass; two fixture builds have identical SHA-256
+`953a598d6c6b352d6059e91f54a3634a772fbe5306ebfebd4e164e2683ff5730`;
+capinfos reports 33 packets in strict timestamp order; TShark exposes spurious,
 fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window
 evidence on the planned streams. Wireshark's expert view intentionally reports
 three warnings because they are the test story: one preceding-segment gap, one

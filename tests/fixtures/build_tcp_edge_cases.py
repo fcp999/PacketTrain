@@ -102,6 +102,13 @@ def build_packets():
     flow.time += 0.500
     flow.emit(False, "A", flow.sseq + 1, flow.cseq + 8, window=128)
 
+    # Flow 5: only the client-to-server direction was captured. This is an
+    # observation-point visibility case, not proof of asymmetric routing.
+    flow = Flow(packets, 41005, 4, 5)
+    flow.emit(True, "S", flow.cseq, 0, options=[("MSS", 1460), ("WScale", 7)])
+    flow.emit(True, "PA", flow.cseq + 1, 0, payload=b"ONE-SIDED-REQUEST-A")
+    flow.emit(True, "PA", flow.cseq + 20, 0, payload=b"ONE-SIDED-REQUEST-B")
+
     return packets
 
 
