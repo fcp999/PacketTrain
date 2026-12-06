@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 151 passing tests and a deterministic 33-packet
+The fixes are covered by 152 passing tests and a deterministic 33-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -175,6 +175,11 @@ that TShark process, not proof of physical loss or endpoint intent.
   cross-vantage tuple transformation, protocol payload evidence, or known
   topology. PacketTrain should say `NAT-compatible`, not `NAT detected`, from a
   single ordinary TCP capture.
+- Cross-capture comparison now reports
+  `address_or_port_translation_compatible` only when at least three unique
+  transport signatures match, both directions match, and the selected stream
+  tuples differ. The result always carries `proves_nat=false` and lists NAT,
+  load balancing, and transparent proxying as alternatives.
 
 ### Performance and memory
 
@@ -216,7 +221,7 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 151 tests pass; two fixture builds have identical SHA-256
+Expected: 152 tests pass; two fixture builds have identical SHA-256
 `953a598d6c6b352d6059e91f54a3634a772fbe5306ebfebd4e164e2683ff5730`;
 capinfos reports 33 packets in strict timestamp order; TShark exposes spurious,
 fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window

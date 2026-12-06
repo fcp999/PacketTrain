@@ -72,6 +72,9 @@ clickable flow bars. Indexed Ethernet PCAPs use the flow manifest without TShark
 Compare captures accepts two explicitly selected streams, matches unique TCP
 sequence/ACK/length/flags signatures and reports unmatched records and signed
 timestamp deltas. Supply an independently known B-minus-A clock offset optionally.
+When at least three unique signatures match in both directions but endpoint
+tuples differ, the comparison reports address/port translation compatibility;
+this does not prove NAT and can also reflect load balancing or proxying.
 It does not prove loss, payload identity, causality or one-way delay. Large
 nonindexed captures remain subject to MAX_PACKETS.
 

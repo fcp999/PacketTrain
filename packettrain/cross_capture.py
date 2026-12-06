@@ -23,6 +23,21 @@ def packet_signature(p):
     return (p["direction"],p["seq"],p["ack"],p["length"],p.get("flags_raw"))
 
 
+def _transport_tuple(packets):
+    """Client/server tuple derived from the comparison-relative direction."""
+    outbound = next((p for p in packets if p.get("direction") == "out" and
+                     p.get("src") is not None and p.get("dst") is not None), None)
+    if outbound:
+        return {"client": outbound["src"], "client_port": outbound.get("sport"),
+                "server": outbound["dst"], "server_port": outbound.get("dport")}
+    inbound = next((p for p in packets if p.get("direction") == "in" and
+                    p.get("src") is not None and p.get("dst") is not None), None)
+    if inbound:
+        return {"client": inbound["dst"], "client_port": inbound.get("dport"),
+                "server": inbound["src"], "server_port": inbound.get("sport")}
+    return None
+
+
 def compare_streams(a,b,clock_offset_ms=None):
     aa,bb=defaultdict(list),defaultdict(list)
     for p in a: aa[packet_signature(p)].append(p)
@@ -47,8 +62,31 @@ def compare_streams(a,b,clock_offset_ms=None):
                         "only_a_records":unmatched_a,"only_b_records":unmatched_b,
                         "median_timestamp_delta_ms":round(median(values),3) if values else None,
                         "median_corrected_delta_ms":round(median(corrected),3) if corrected else None})
+    tuple_a, tuple_b = _transport_tuple(a), _transport_tuple(b)
+    matched_both = all(next(row for row in results if row["direction"] == direction)["unique_matches"]
+                       for direction in ("out", "in"))
+    if tuple_a is None or tuple_b is None:
+        transformation = {"classification": "unavailable", "tuple_a": tuple_a,
+                          "tuple_b": tuple_b, "changed_fields": []}
+    else:
+        changed = [key for key in tuple_a if tuple_a[key] != tuple_b[key]]
+        if not changed:
+            classification = "same_transport_tuple"
+        elif len(unique) >= 3 and matched_both:
+            classification = "address_or_port_translation_compatible"
+        else:
+            classification = "insufficient_matching_evidence"
+        transformation = {"classification": classification, "tuple_a": tuple_a,
+                          "tuple_b": tuple_b, "changed_fields": changed}
+    transformation.update({
+        "proves_nat": False,
+        "limitation": ("Matching sequence/ACK signatures across changed tuples are "
+                       "compatible with NAT, load balancing, or transparent proxying. "
+                       "Capture provenance and topology are required to attribute the transformation."),
+    })
     return {"directions":results,"unique_matches":len(unique),
             "ambiguous_signatures":sum(1 for k,v in aa.items() if k in bb and (len(v)!=1 or len(bb[k])!=1)),
             "examples":[{"frame_a":p["frame"],"frame_b":q["frame"],"direction":p["direction"],
                          "delta_ms":round((q["ts"]-p["ts"])*1000,3)} for p,q in unique[:100]],
+            "transport_transformation": transformation,
             "basis":"Unique direction/sequence/ACK/length/flags signatures, not payload hashes. Unmatched records are not proven loss; capture coverage, offload, NAT sequence rewriting or unrelated sessions can prevent matches. Timestamp deltas are not one-way latency unless clocks and capture locations are independently verified."}
