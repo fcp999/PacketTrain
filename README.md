@@ -108,6 +108,20 @@ The index stores 32 bytes per TCP packet plus a small SQLite flow manifest. A
 seconds from a warm filesystem cache. Subsequent small-flow extraction took a
 few milliseconds, followed by TShark's approximately 250 ms startup cost.
 
+Build and verify the indexer with the system Rust toolchain:
+
+```bash
+cd indexer
+cargo test --locked
+cargo build --release --locked
+PYTHONPATH=.. python3 -m pytest ../tests/test_indexer_integration.py -q
+```
+
+`tests/test_indexer_integration.py` indexes the 40-packet edge-case fixture with
+the release binary, checks the six-flow manifest and zero-window count, and
+confirms each extracted flow contains exactly its own frames. The tests skip
+when the binary has not been built.
+
 `MAX_PACKETS` now applies to the selected flow on this indexed path rather than
 to the whole capture. A single connection over that limit is rejected before
 TShark starts. PCAPNG and non-Ethernet captures continue to use the existing

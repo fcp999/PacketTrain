@@ -224,7 +224,8 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 152 tests pass; two fixture builds have identical SHA-256
+Expected: 159 tests pass when the release indexer is built (154 otherwise); two
+fixture builds have identical SHA-256
 `d09d3409065cd0c05da28085eb9e3c63ed3daf92f2c9a993831a51ca656eb964`;
 capinfos reports 40 packets in strict timestamp order; TShark exposes spurious,
 fast-retransmission, SACK/duplicate-ACK, sequence-gap/out-of-order, and zero-window
@@ -232,3 +233,10 @@ evidence on the planned streams. Wireshark's expert view intentionally reports
 three warnings because they are the test story: one preceding-segment gap, one
 out-of-order segment, and one zero-window advertisement. It reports no checksum
 failure.
+
+Rust indexer verification (2026-12-05): `cargo test --locked` passes 2/2 unit
+tests; `cargo build --release --locked` succeeds with Rust 1.97.1 from Rocky
+Linux 9.8. Indexing the fixture yields 40 TCP packets, 6 flows and 40 refs in
+2 ms. Each extracted flow's `seq/ack/len` triples match the corresponding source
+frames exactly. `tests/test_indexer_integration.py` (5 tests) locks the manifest,
+topology aggregation, zero-window count, activity rows and exact extraction.
