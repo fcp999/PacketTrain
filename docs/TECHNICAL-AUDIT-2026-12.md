@@ -15,7 +15,7 @@ attribution, but two transport conclusions were materially wrong:
    out-of-order, and sequence-gap evidence distinct and leaves unclassified
    duplicate sequence space ambiguous.
 
-The fixes are covered by 154 passing tests and a deterministic 40-packet
+The fixes are covered by 167 passing tests and a deterministic 40-packet
 fixture at `tests/fixtures/tcp_edge_cases.pcap`.
 
 ## Evidence standard
@@ -44,8 +44,13 @@ that TShark process, not proof of physical loss or endpoint intent.
 - A labelled retransmission whose original is absent is `capture_gap`; capture
   start, asymmetry, and loss at the observation point remain alternatives.
 - Remaining gap: ACK/SACK recovery uses booleans, not a byte-range scoreboard.
-  PacketTrain cannot yet show which holes each SACK block covers, DSACK evidence,
-  SACK reneging, or whether a retransmission filled a reported hole.
+  **Implemented since:** `packettrain/sack.py` decodes every SACK left/right
+  edge, reports the distinct ranges the receiver claimed to hold, flags DSACK
+  (block below the cumulative ACK, or TShark's D-SACK field), and reports
+  reneging *candidates* when a previously reported range disappears while the
+  cumulative ACK is still below it. Reneging stays a candidate because a
+  receiver may legitimately drop SACK state under buffer pressure.
+  Still open: whether a specific retransmission filled a specific reported hole.
 - Remaining gap: RACK/TLP cannot be proven from a single capture. A probable TLP
   can be described only as a one-segment tail probe with timing consistent with
   RFC 8985; label it an inference.
@@ -57,9 +62,8 @@ that TShark process, not proof of physical loss or endpoint intent.
   keepalives, reordering, and ACKs carrying new SACK information have different
   semantics. Continue relying on explicit decoder evidence until a local ACK
   classifier exists.
-- Add `tcp.options.sack_re` as well as `sack_le`, preserve all block edges, and
-  normalize blocks in sequence space. Detect DSACK when the first block is below
-  cumulative ACK or duplicates a previously acknowledged range.
+- `tcp.options.sack_re`, `sack.count`, and both D-SACK fields are now decoded and
+  paired into blocks in sequence space.
 - Never declare packet loss solely because a SACK block exposes a gap. The
   missing range may arrive out of order, be absent only from the capture, or be
   reneged later.
@@ -224,7 +228,7 @@ tshark -n -r tests/fixtures/tcp_edge_cases.pcap \
   -Y 'tcp.analysis.flags || tcp.window_size_value == 0'
 ```
 
-Expected: 159 tests pass when the release indexer is built (154 otherwise); two
+Expected: 167 tests pass when the release indexer is built (162 otherwise); two
 fixture builds have identical SHA-256
 `d09d3409065cd0c05da28085eb9e3c63ed3daf92f2c9a993831a51ca656eb964`;
 capinfos reports 40 packets in strict timestamp order; TShark exposes spurious,

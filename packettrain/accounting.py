@@ -16,6 +16,7 @@ from .retransmit import retransmission_analysis
 from .rtt import rtt_distribution as build_rtt_distribution
 from .window_flow import receiver_window_analysis
 from .delayed_ack import delayed_ack_nagle_analysis
+from .sack import sack_analysis
 
 
 # A rate sample needs enough packets that one scheduling hiccup
@@ -202,6 +203,7 @@ def stream_detail(packets, stream):
             "exchange_fingerprints": exchange_fingerprints(transactions),
             "retransmissions": retransmission_analysis(group),
             "delayed_ack_nagle": delayed_ack,
+            "sack": sack_analysis(group),
             "receiver_window": window,
             "https": https, "transactions": transactions, "slicing": slicing_report(group),
             "note": "Incoming timestamps are arrival times at the capture point. One-way time is estimated as RTT/2; choose the capture side manually if the handshake is ambiguous."}

@@ -72,6 +72,12 @@ def parse_rows(lines):
                 "tcp.analysis.spurious_retransmission")),
             "dup_ack": bool(p["tcp.analysis.duplicate_ack"]),
             "sack": bool(p["tcp.options.sack_le"]),
+            # SACK blocks are multi-value fields: index i of each list is one
+            # block's left and right edge. Keeping them paired is what makes a
+            # scoreboard possible; a bare "has SACK" flag cannot show DSACK or
+            # reneging.
+            "sack_blocks": _sack_blocks(p),
+            "dsack": bool(p["tcp.options.sack.dsack_le"]),
             # TShark's tcp.window_size is already scaled. Request the literal
             # 16-bit header value and apply the negotiated shift exactly once.
             "window": num(p["tcp.window_size_value"]),
@@ -102,6 +108,33 @@ def parse_rows(lines):
         })
     return packets
 
+
+
+def _value_list(text):
+    """TShark multi-occurrence field as a list of ints, dropping blanks."""
+    if not text:
+        return []
+    out = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(int(part))
+        except ValueError:
+            continue
+    return out
+
+
+def _sack_blocks(fields):
+    """Pair SACK left/right edges into blocks, preserving wire order."""
+    lefts = _value_list(fields["tcp.options.sack_le"])
+    rights = _value_list(fields["tcp.options.sack_re"])
+    blocks = []
+    for left, right in zip(lefts, rights):
+        if right >= left:
+            blocks.append({"left": left, "right": right, "bytes": right - left})
+    return blocks
 
 
 def slicing_report(packets):
