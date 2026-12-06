@@ -275,3 +275,13 @@ retransmission. `synless_reuse_after_teardown_is_not_split` pins that behaviour
 deliberately rather than guessing. Such captures are reported with no
 SYN-separated reopen, which is honest but less precise than a capture that
 includes the handshake.
+
+### PCAPNG indexing: deliberately deferred
+
+PCAPNG is not a different header around the same records: it is a block format
+with per-interface link types, an Interface Description Block that may appear
+after packets, multiple sections, and optional Simple Packet Blocks whose
+captured length must be derived from the interface snaplen. A partial parser
+would silently mis-index real captures, which is worse than the current honest
+fallback. PCAPNG continues to take the bounded TShark path
+(`MAX_PCAP_BYTES`/`MAX_PACKETS`), and the indexer keeps rejecting it explicitly.
