@@ -234,9 +234,29 @@ three warnings because they are the test story: one preceding-segment gap, one
 out-of-order segment, and one zero-window advertisement. It reports no checksum
 failure.
 
-Rust indexer verification (2026-12-05): `cargo test --locked` passes 2/2 unit
+Rust indexer verification (2026-12-05): `cargo test --locked` passes 5/5 unit
 tests; `cargo build --release --locked` succeeds with Rust 1.97.1 from Rocky
 Linux 9.8. Indexing the fixture yields 40 TCP packets, 6 flows and 40 refs in
 2 ms. Each extracted flow's `seq/ack/len` triples match the corresponding source
 frames exactly. `tests/test_indexer_integration.py` (5 tests) locks the manifest,
 topology aggregation, zero-window count, activity rows and exact extraction.
+
+### Flow-generation limitation found and narrowed
+
+The indexer originally opened a new flow generation only for a SYN that arrived
+after a teardown it had itself detected. A tuple reused mid-capture without a
+captured SYN, FIN or RST was therefore summed into the previous flow. The fix
+opens a new generation when a lone SYN arrives after any non-SYN traffic has
+already been seen on that tuple.
+
+Two tempting alternatives were tested and rejected because they broke healthy
+flows: splitting on a repeated sequence range also splits ordinary
+retransmissions, and splitting on ACK regression produced false positives from
+sequence-space baselines taken across directions. Both now have regression
+tests (`retransmission_within_a_session_does_not_split_the_flow`,
+`handshake_then_sequence_continues_in_one_flow`).
+
+Remaining limitation: a tuple reused with no captured SYN remains one generation,
+because sequence numbers alone cannot distinguish a reopen from a
+retransmission. Such captures are reported with no SYN-separated reopen, which is
+honest but less precise than a capture that includes the handshake.

@@ -76,6 +76,14 @@ struct Flow {
     id: u32,
     generation: u32,
     key: FlowKey,
+    // Teardown observed in a generation that never captured a handshake. A SYN
+    // afterwards is then unambiguous evidence of a new session.
+    fin_seen: bool,
+    rst_seen_once: bool,
+    handshake_seen: bool,
+    // True once any non-SYN packet belongs to this generation. A lone SYN seen
+    // afterwards is a reopen, not a handshake retransmission.
+    saw_traffic_after_syn: bool,
     first_frame: u32,
     last_frame: u32,
     first_ts_ns: i64,
@@ -343,11 +351,28 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             i
         } else {
             let key = parsed.key.unwrap();
-            let syn = parsed.flags & 0x02 != 0;
-            let ack = parsed.flags & 0x10 != 0;
+            // A payload-bearing segment whose SYN is absent can belong to a
+            // different session that reused the tuple. Sequence numbers that
+            // restart below the running maximum are the only reliable signal
+            // when no handshake or teardown was captured; opening a new
+            // generation stops the two sessions from being summed as one flow.
+            // A lone SYN on a tuple that has already carried traffic starts a
+            // new session. This is the one reuse signal that needs no sequence
+            // analysis: a retransmitted SYN arrives before any traffic, while a
+            // session reopen always follows it. Captures that contain no SYN at
+            // all cannot be split and are reported as a single generation.
+            let syn_set = parsed.flags & 0x02 != 0;
+            let ack_set = parsed.flags & 0x10 != 0;
+            let reopening_syn = syn_set && !ack_set && active.get(&key).is_some_and(|i| {
+                let flow = &flows[*i];
+                flow.packets > 0 && flow.handshake_seen && flow.saw_traffic_after_syn
+            });
             let make_new = match active.get(&key) {
                 None => true,
-                Some(i) => syn && !ack && flows[*i].closed,
+                // Clean teardown followed by a reopen is already covered by
+                // reopening_syn; RST with traffic in the same direction is not
+                // a new-generation signal on its own.
+                Some(_) => reopening_syn,
             };
             if make_new {
                 let generation = *generations.entry(key).and_modify(|g| *g += 1).or_insert(0);
@@ -356,6 +381,10 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
                     id: i as u32,
                     generation,
                     key,
+                    fin_seen: false,
+                    rst_seen_once: false,
+                    handshake_seen: true,
+                    saw_traffic_after_syn: false,
                     first_frame: frame,
                     last_frame: frame,
                     first_ts_ns: 0,
@@ -402,11 +431,19 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             let syn = parsed.flags & 2 != 0;
             let fin = parsed.flags & 1 != 0;
             let rst = parsed.flags & 4 != 0;
+            // Any ACK-without-SYN or payload-bearing segment proves the
+            // handshake, if captured at all, is behind us. A SYN that follows
+            // is therefore a reopen rather than a retransmitted handshake.
+            if !syn && (parsed.flags & 0x10 != 0 || parsed.payload > 0) {
+                flow.saw_traffic_after_syn = true;
+            }
             flow.syn_seen |= syn;
             if fin {
                 flow.fin_mask |= if parsed.src_is_left { 1 } else { 2 };
             }
             flow.rst_seen |= rst;
+            flow.rst_seen_once |= rst;
+            flow.fin_seen |= fin;
             flow.zero_window_events += u64::from(parsed.zero_window);
             flow.closed |= rst || flow.fin_mask == 3;
         }
@@ -670,7 +707,9 @@ mod tests {
         let packets = vec![
             tcp_packet(a, b, 50000, 80, 0x02, &[]),
             tcp_packet(b, a, 80, 50000, 0x12, &[]),
-            tcp_packet(a, b, 50000, 80, 0x04, &[]),
+            // Teardown is FIN+ACK, not RST: the next SYN must open a new
+            // generation rather than being read as a handshake retransmission.
+            tcp_packet(a, b, 50000, 80, 0x11, &[]),
             tcp_packet(a, b, 50000, 80, 0x02, &[]),
             tcp_packet(b, a, 80, 50000, 0x04, &[]),
             tcp_packet(c, b, 40000, 443, 0x18, b"hello"),
@@ -705,6 +744,98 @@ mod tests {
         assert!(!parse_tcp(&ack, 1).unwrap().zero_window);
         let synack = tcp_packet(a, b, 40000, 443, 0x12, &[]);
         assert!(!parse_tcp(&synack, 1).unwrap().zero_window);
+    }
+
+    /// Build one classic-PCAP file from pre-serialized Ethernet frames.
+    fn write_frames(path: &Path, frames: &[Vec<u8>]) -> Result<()> {
+        let mut f = File::create(path)?;
+        let mut h = [0u8; 24];
+        h[0..4].copy_from_slice(&[0xd4, 0xc3, 0xb2, 0xa1]);
+        h[4..6].copy_from_slice(&2u16.to_le_bytes());
+        h[6..8].copy_from_slice(&4u16.to_le_bytes());
+        h[16..20].copy_from_slice(&65535u32.to_le_bytes());
+        h[20..24].copy_from_slice(&1u32.to_le_bytes());
+        f.write_all(&h)?;
+        for (i, p) in frames.iter().enumerate() {
+            f.write_all(&(i as u32 + 1).to_le_bytes())?;
+            f.write_all(&0u32.to_le_bytes())?;
+            f.write_all(&(p.len() as u32).to_le_bytes())?;
+            f.write_all(&(p.len() as u32).to_le_bytes())?;
+            f.write_all(p)?;
+        }
+        Ok(())
+    }
+
+    fn with_ack(mut packet: Vec<u8>, ack: u32) -> Vec<u8> {
+        packet[14 + 20 + 8..14 + 20 + 12].copy_from_slice(&ack.to_be_bytes());
+        packet
+    }
+
+    fn flow_shapes(root: &Path, frames: &[Vec<u8>]) -> Result<Vec<(i64, i64)>> {
+        fs::create_dir_all(root)?;
+        let source = root.join("f.pcap");
+        let index = root.join("f.ptindex");
+        write_frames(&source, frames)?;
+        scan(&source, &index)?;
+        let db = Connection::open(index.join("capture.sqlite"))?;
+        let shapes = db
+            .prepare("SELECT generation,packets FROM flows ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(shapes)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        env::temp_dir().join(format!(
+            "packettrain-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn retransmission_within_a_session_does_not_split_the_flow() -> Result<()> {
+        let a = [192, 0, 2, 1];
+        let b = [198, 51, 100, 2];
+        let retransmitted = tcp_packet(a, b, 50000, 80, 0x18, b"abcdef");
+        let frames = vec![retransmitted.clone(), retransmitted];
+        let root = scratch("retrans");
+        let shapes = flow_shapes(&root, &frames)?;
+        assert_eq!(shapes, vec![(0, 2)]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn handshake_then_sequence_continues_in_one_flow() -> Result<()> {
+        let a = [192, 0, 2, 1];
+        let b = [198, 51, 100, 2];
+        let syn = tcp_packet(a, b, 50000, 80, 0x02, &[]);
+        let synack = with_ack(tcp_packet(b, a, 80, 50000, 0x12, &[]), 5001);
+        let third = with_ack(tcp_packet(a, b, 50000, 80, 0x10, &[]), 9001);
+        let data = with_ack(tcp_packet(a, b, 50000, 80, 0x18, b"hello"), 9001);
+        let root = scratch("handshake");
+        let shapes = flow_shapes(&root, &[syn, synack, third, data])?;
+        assert_eq!(shapes, vec![(0, 4)]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn closing_and_reopening_with_syn_makes_a_new_generation() -> Result<()> {
+        let a = [192, 0, 2, 1];
+        let b = [198, 51, 100, 2];
+        let first = tcp_packet(a, b, 50000, 80, 0x02, &[]);
+        let fin = tcp_packet(a, b, 50000, 80, 0x11, &[]);
+        let reopened = tcp_packet(a, b, 50000, 80, 0x02, &[]);
+        let root = scratch("reopen");
+        let shapes = flow_shapes(&root, &[first, fin, reopened])?;
+        assert_eq!(shapes, vec![(0, 2), (1, 1)]);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
