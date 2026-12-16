@@ -24,7 +24,7 @@ def build(frames):
     for index, (ts, window, direction, flags) in enumerate(frames):
         merged = {"frame.time_epoch": str(ts)}
         if window is not None:
-            merged["tcp.window_size"] = str(window)
+            merged["tcp.window_size_value"] = str(window)
         merged.update(flags or {})
         lines.append(row(index + 1, ts, 1, 1000 + index * 100, 0, merged))
     packets = packettrain.parse_rows(lines)
@@ -79,6 +79,17 @@ def test_separate_stalls_are_separate_episodes():
     result = window_flow.receiver_window_analysis(packets)
     assert result["episode_count"] == 2
     assert [e["start_ms"] for e in result["episodes"]] == [0.0, 4000.0]
+
+
+def test_recovery_uses_timestamp_order_not_file_order():
+    packets = build([
+        (1.0, 0, "out", None),
+        (3.0, 500, "out", None),
+        (2.0, 500, "out", None),
+    ])
+    result = window_flow.receiver_window_analysis(packets)
+    assert result["episode_count"] == 1
+    assert result["episodes"][0]["duration_ms"] == pytest.approx(1000.0)
 
 
 def test_absent_window_field_is_not_a_stall():
@@ -172,3 +183,20 @@ def test_pauses_point_at_the_episode_they_belong_to():
     for pause in stalls:
         assert pause["window_stall"]["episode_index"] == 0
         assert pause["window_stall"]["episode_probes"] == 3
+
+
+def test_dissector_zero_window_and_probe_evidence_is_reported():
+    packets = build([
+        (1.0, 500, "out", None),
+        (2.0, 0, "out", {"tcp.analysis.zero_window": "1"}),
+        (2.5, 0, "out", {"tcp.analysis.zero_window_probe": "1"}),
+        (3.0, 500, "out", {"tcp.analysis.window_update": "1"}),
+    ])
+    result = window_flow.receiver_window_analysis(packets)
+    dissector = result["dissector"]
+    assert dissector["available"] is True
+    assert dissector["zero_window_count"] == 1
+    assert dissector["probe_count"] == 1
+    assert dissector["window_update_frames"] == [4]
+    # The episode list is still derived from raw advertisements.
+    assert result["episode_count"] == 1

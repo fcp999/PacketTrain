@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import zlib
 from email.message import Message
 from urllib.parse import unquote, urlsplit
@@ -20,6 +21,13 @@ from flask import abort
 from .config import MAX_PACKETS
 
 MAX_HTTP_EXPORT_BYTES = int(os.environ.get("MAX_HTTP_EXPORT_BYTES", str(512 * 1024**2)))
+
+# Concurrent exports each hold the reassembled stream, the decoded body, and the
+# response copy, so one large recovery can use several times the object size.
+# Bound how many recoveries may run at once; waiters get a clear 503 instead of
+# the process being driven into swap.
+MAX_CONCURRENT_HTTP_EXPORTS = int(os.environ.get("MAX_CONCURRENT_HTTP_EXPORTS", "2"))
+_EXPORT_SLOTS = threading.BoundedSemaphore(max(1, MAX_CONCURRENT_HTTP_EXPORTS))
 MAX_HEADER = 64 * 1024
 MAX_OBJECTS = 256
 
@@ -270,22 +278,35 @@ def _filename(headers, target, index, encoded):
 
 
 def recover_http_objects(directions, limit=MAX_HTTP_EXPORT_BYTES):
-    """Pair HTTP/1.x requests and final responses; keep complete GET objects."""
+    """Pair HTTP/1.x requests and final responses; keep complete GET objects.
+
+    Returns ``(objects, warnings, summary)``. The summary counts what was
+    recognised even when nothing could be exported, so "HEAD" or "capture ended
+    mid-body" is distinguishable from "not HTTP at all".
+    """
     if len(directions) != 2:
-        return [], ["Both TCP directions are needed"]
+        return [], ["Both TCP directions are needed"], {"exchanges": 0, "by_method": {},
+                                                        "by_status": {}, "skipped": {}}
     client, server = directions
     if client[0].startswith(b"HTTP/1.") and not server[0].startswith(b"HTTP/1."):
         client, server = server, client
     req, _ = client
     res, fin = server
     if not _REQ.fullmatch(req.split(b"\r\n", 1)[0]) or not res.startswith(b"HTTP/1."):
-        return [], ["No aligned plaintext HTTP/1.x request/response at start of captured data"]
+        return [], ["No aligned plaintext HTTP/1.x request/response at start of captured data"], {
+            "exchanges": 0, "by_method": {}, "by_status": {}, "skipped": {}}
     objects, warnings = [], []
+    summary = {"exchanges": 0, "by_method": {}, "by_status": {}, "skipped": {}}
+
+    def count(table, key):
+        table[key] = table.get(key, 0) + 1
+
     rp = sp = total = 0
     while rp < len(req) and sp < len(res):
         try:
             match, headers, rp = _head(req, rp, _REQ)
             method, target = (v.decode("latin-1") for v in match.groups())
+            count(summary["by_method"], method)
             _, rp = _body(req, rp, headers, request=True, limit=limit)
             while True:
                 match, headers, sp = _head(res, sp, _RES)
@@ -294,11 +315,23 @@ def recover_http_objects(directions, limit=MAX_HTTP_EXPORT_BYTES):
                     continue
                 break
             if status == 101 or (method == "CONNECT" and 200 <= status < 300):
+                summary["exchanges"] += 1
+                count(summary["by_status"], status)
                 warnings.append("HTTP upgrade or tunnel: subsequent bytes not interpreted")
                 break
+            summary["exchanges"] += 1
+            count(summary["by_status"], status)
             body, sp = _body(res, sp, headers, no_body=method == "HEAD" or status in (204, 304),
                              fin=fin, limit=limit)
             if method != "GET" or not 200 <= status < 300 or not body:
+                if method == "HEAD":
+                    count(summary["skipped"], "HEAD response has no body by definition")
+                elif status in (204, 304):
+                    count(summary["skipped"], f"HTTP {status} has no body")
+                elif method != "GET":
+                    count(summary["skipped"], f"{method} is not extracted (GET only)")
+                elif not body:
+                    count(summary["skipped"], f"Empty body with HTTP {status}")
                 continue
             if status == 206 or "content-range" in headers:
                 warnings.append("Partial HTTP range response skipped; not a complete original file")
@@ -328,16 +361,37 @@ def recover_http_objects(directions, limit=MAX_HTTP_EXPORT_BYTES):
                 break
         except Incomplete as exc:
             warnings.append(str(exc))
+            count(summary["skipped"], str(exc))
             break
     if rp < len(req) and sp >= len(res):
         warnings.append("Additional requests have no complete captured response")
-    return objects, list(dict.fromkeys(warnings))
+    return objects, list(dict.fromkeys(warnings)), summary
 
 
 def extract_http_objects(path, stream):
+    """Recover objects with a bounded number of concurrent exports.
+
+    Raises ``ExportsBusy`` when every slot is taken so the caller can return an
+    explicit 503 rather than queueing unbounded work.
+    """
+    if not _EXPORT_SLOTS.acquire(blocking=False):
+        raise ExportsBusy(
+            f"Another HTTP export is in progress ({MAX_CONCURRENT_HTTP_EXPORTS} allowed). Try again shortly.")
+    try:
+        return _extract_http_objects(path, stream)
+    finally:
+        _EXPORT_SLOTS.release()
+
+
+class ExportsBusy(RuntimeError):
+    """Too many concurrent HTTP exports for this process."""
+
+
+def _extract_http_objects(path, stream):
     try:
         directions, warnings = read_directions(path, stream)
-        objects, notes = recover_http_objects(directions)
-        return objects, list(dict.fromkeys(warnings + notes))
+        objects, notes, summary = recover_http_objects(directions)
+        return objects, list(dict.fromkeys(warnings + notes)), summary
     except Incomplete as exc:
-        return [], [str(exc)]
+        return [], [str(exc)], {"exchanges": 0, "by_method": {}, "by_status": {},
+                                "skipped": {str(exc): 1}}

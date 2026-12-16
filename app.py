@@ -20,7 +20,8 @@ from packettrain.decode import (decimal, flag_bits, flag_set, num, parse_rows,
                                read_capture, read_capture_with_follow, slicing_report)
 from packettrain.https import analyze_https
 from packettrain.cross_capture import activity_timeline, compare_streams
-from packettrain.http_objects import extract_http_objects, MAX_HTTP_EXPORT_BYTES
+from packettrain.http_objects import (extract_http_objects, ExportsBusy,
+                                         MAX_HTTP_EXPORT_BYTES)
 from packettrain.payload import (CONVERSATION_PREVIEW_BYTES, MAX_CONVERSATION_PAGE_BYTES,
                                  conversation_from_follow_output, decode_conversation, decode_segment)
 from packettrain.accounting_tcp import tcp_accounting
@@ -184,15 +185,18 @@ def http_objects():
             if indexing.flow_packet_count(path, selected) > MAX_PACKETS:
                 abort(413, "Selected flow exceeds MAX_PACKETS")
             with indexing.extracted_flow(path, selected) as extracted:
-                objects, warnings = extract_http_objects(extracted, 0)
+                objects, warnings, summary = extract_http_objects(extracted, 0)
         else:
-            objects, warnings = extract_http_objects(path, selected)
+            objects, warnings, summary = extract_http_objects(path, selected)
     except KeyError:
         abort(404, "TCP stream not found")
+    except ExportsBusy as exc:
+        abort(503, str(exc))
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         abort(422, "HTTP object extraction failed: " + str(exc))
     if object_id is None:
         return jsonify({"stream": selected, "warnings": warnings,
+                        "summary": summary,
                         "max_bytes": MAX_HTTP_EXPORT_BYTES,
                         "objects": [{k: v for k, v in obj.items() if k != "data"} for obj in objects]})
     idx = int(object_id)

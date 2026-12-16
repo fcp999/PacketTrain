@@ -25,6 +25,8 @@ def test_parse_flags_and_timing():
     packets = packettrain.parse_rows(lines)
     assert len(packets) == 2
     assert packets[1]["psh"] and packets[1]["retrans"] and packets[1]["sack"]
+    assert packets[1]["fast_retransmission"] is True
+    assert packets[1]["spurious_retransmission"] is False
     detail = packettrain.stream_detail(packets, 7)
     assert detail["packets"][1]["time_ms"] == pytest.approx(200)
 
@@ -473,8 +475,8 @@ def test_window_scale_defaults_to_zero_when_syn_lacks_the_option():
     """
     acc = packettrain.accounting_tcp
     lines = [
-        row(1, 0.000, 1, 100, 0, {"tcp.flags.syn": "1", "tcp.window_size": "65535"}),
-        row(2, 0.100, 1, 200, 1400, {"tcp.flags.ack": "1", "tcp.window_size": "7304"}),
+        row(1, 0.000, 1, 100, 0, {"tcp.flags.syn": "1", "tcp.window_size_value": "65535"}),
+        row(2, 0.100, 1, 200, 1400, {"tcp.flags.ack": "1", "tcp.window_size_value": "7304"}),
     ]
     packets = _stream(packettrain.parse_rows(lines))
     packets[1].update(src="198.51.100.2", dst="192.0.2.1", sport=443, dport=50000)
@@ -493,8 +495,8 @@ def test_window_scale_is_none_when_no_syn_was_captured():
     """With no SYN at all the shift is unknowable and must stay None."""
     acc = packettrain.accounting_tcp
     lines = [
-        row(1, 0.000, 1, 100, 1400, {"tcp.flags.ack": "1", "tcp.window_size": "7304"}),
-        row(2, 0.100, 1, 1500, 1400, {"tcp.flags.ack": "1", "tcp.window_size": "7304"}),
+        row(1, 0.000, 1, 100, 1400, {"tcp.flags.ack": "1", "tcp.window_size_value": "7304"}),
+        row(2, 0.100, 1, 1500, 1400, {"tcp.flags.ack": "1", "tcp.window_size_value": "7304"}),
     ]
     packets = _stream(packettrain.parse_rows(lines))
     result = acc.scaled_window(packets)
@@ -728,7 +730,7 @@ def test_transport_symptoms_keep_observation_apart_from_cause():
     lines = [
         row(1, 0.0, 1, 100, 1400, {"tcp.flags.ack": "1",
                                     "tcp.analysis.retransmission": "1"}),
-        row(2, 0.1, 1, 200, 0, {"tcp.flags.ack": "1", "tcp.window_size": "0"}),
+        row(2, 0.1, 1, 200, 0, {"tcp.flags.ack": "1", "tcp.window_size_value": "0"}),
         row(3, 0.2, 1, 300, 100, {"tcp.flags.ack": "1", "tcp.options.sack_le": "100"}),
         row(4, 0.3, 1, 400, 0, {"tcp.flags.reset": "1"}),
     ]
@@ -747,7 +749,7 @@ def test_transport_symptoms_keep_observation_apart_from_cause():
 def test_transport_symptoms_absent_on_a_clean_stream():
     """A healthy segment advertises a window and shows no symptoms."""
     packets = _timed([row(1, 0.0, 1, 100, 500,
-                          {"tcp.flags.ack": "1", "tcp.window_size": "64240"})])
+                          {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"})])
     result = packettrain.phases.transport_symptoms(packets)
     assert result["symptoms"] == []
 
@@ -755,7 +757,7 @@ def test_transport_symptoms_absent_on_a_clean_stream():
 def test_absent_window_is_not_a_zero_window_stall():
     """A missing window field is unknown, not a receiver stall.
 
-    Sliced captures and non-TCP rows leave tcp.window_size empty; reading that
+    Sliced captures and non-TCP rows leave tcp.window_size_value empty; reading that
     as an advertised zero would invent a flow-control stall.
     """
     packets = _timed([row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1"})])
@@ -768,7 +770,7 @@ def test_absent_window_is_not_a_zero_window_stall():
 def test_advertised_zero_window_is_reported():
     """A genuine zero-window advertisement is a stall."""
     packets = _timed([row(1, 0.0, 1, 100, 500,
-                          {"tcp.flags.ack": "1", "tcp.window_size": "0"})])
+                          {"tcp.flags.ack": "1", "tcp.window_size_value": "0"})])
     assert packets[0]["window_present"] is True
     result = packettrain.phases.transport_symptoms(packets)
     assert any(s["symptom"] == "Receiver flow-control stall" for s in result["symptoms"])
@@ -824,7 +826,7 @@ def test_fingerprint_matches_linux_from_real_syn_bytes():
                                    "tcp.options.wscale.shift": "7",
                                    "tcp.options.sack_perm": "0402",
                                    "tcp.options.timestamp.tsval": "2876066496",
-                                   "tcp.window_size": "64240"}),
+                                   "tcp.window_size_value": "64240"}),
     ]
     packets = packettrain.parse_rows(lines)
     result = fp.fingerprint_endpoint(packets, ("192.0.2.1", 50000))
@@ -855,12 +857,12 @@ def test_synack_is_marked_weaker_evidence_than_syn():
                                    "tcp.options": "020405b40402080a000000000000000001030307",
                                    "tcp.options.mss_val": "1460",
                                    "tcp.options.wscale.shift": "7",
-                                   "tcp.window_size": "64240"}),
+                                   "tcp.window_size_value": "64240"}),
         row(2, 0.020, 1, 200, 0, {"tcp.flags.syn": "1", "tcp.flags.ack": "1",
                                    "tcp.options": "020405b40402080a000000000000000001030307",
                                    "tcp.options.mss_val": "1460",
                                    "tcp.options.wscale.shift": "7",
-                                   "tcp.window_size": "65160"}),
+                                   "tcp.window_size_value": "65160"}),
     ]
     packets = packettrain.parse_rows(lines)
     packets[1].update(src="198.51.100.2", dst="192.0.2.1", sport=443, dport=50000)
@@ -874,7 +876,7 @@ def test_fingerprint_never_claims_identity():
     fp = packettrain.fingerprint
     packets = packettrain.parse_rows([row(1, 0.0, 1, 100, 0, {
         "tcp.flags.syn": "1", "tcp.options": "020405b400",
-        "tcp.options.mss_val": "1460", "tcp.window_size": "64240"})])
+        "tcp.options.mss_val": "1460", "tcp.window_size_value": "64240"})])
     result = fp.fingerprint_endpoint(packets, ("192.0.2.1", 50000))
     assert "not an identification" in result["limitation"]
     assert "uptime is not inferred" in result["limitation"]
@@ -899,7 +901,7 @@ def test_flow_carries_fingerprint():
                                  "tcp.options": "020405b40402080a000000000000000001030307",
                                  "tcp.options.mss_val": "1460",
                                  "tcp.options.wscale.shift": "7",
-                                 "tcp.window_size": "64240"}),
+                                 "tcp.window_size_value": "64240"}),
     ]
     packets = packettrain.parse_rows(lines)
     detail = packettrain.stream_detail(packets, 1)
@@ -920,8 +922,8 @@ def test_idle_gap_is_compressed_in_smart_mode():
     """A long quiet gap becomes a labelled compressed segment."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="smart")
@@ -936,8 +938,8 @@ def test_idle_gap_is_compressed_in_smart_mode():
 def test_faithful_mode_compresses_nothing():
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="faithful")
@@ -949,8 +951,8 @@ def test_short_gap_is_not_compressed():
     """A gap below the playback trigger is left alone."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 0.5, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 0.5, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="smart")
@@ -961,9 +963,9 @@ def test_retransmission_wait_is_preserved_not_compressed():
     """Smart skip must not compress a retransmission wait."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240",
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240",
                                    "tcp.analysis.retransmission": "1"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="smart")
@@ -977,8 +979,8 @@ def test_retransmission_wait_is_preserved_not_compressed():
 def test_zero_window_wait_is_preserved():
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 0, {"tcp.flags.ack": "1", "tcp.window_size": "0"}),
-        row(2, 30.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 0, {"tcp.flags.ack": "1", "tcp.window_size_value": "0"}),
+        row(2, 30.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="smart")
@@ -990,8 +992,8 @@ def test_unresolved_outstanding_payload_is_preserved():
     """Payload still unacknowledged across the gap is not harmless idle."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 1000, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 2000, 0, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 1000, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 2000, 0, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = packettrain.parse_rows(lines)
     # The server acks nothing the client sent, so the 1000 bytes stay
@@ -1009,9 +1011,9 @@ def test_fast_mode_labels_a_compressed_transport_wait():
     """Fast review may compress a wait, but must name it."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240",
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240",
                                    "tcp.analysis.retransmission": "1"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="fast")
@@ -1024,9 +1026,9 @@ def test_timeline_keeps_every_packet_once():
     """Compression controls pacing only; no packet is dropped."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(3, 30.1, 1, 1100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(3, 30.1, 1, 1100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.timeline(packets, mode="smart")
@@ -1041,8 +1043,8 @@ def test_idle_uses_speed_for_the_trigger():
     """A gap that is short at 1x becomes compressible at a slow speed."""
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 3.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 3.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     # 3 s captured at 20x playback = 0.15 s, below the 2 s trigger.
@@ -1054,8 +1056,8 @@ def test_idle_uses_speed_for_the_trigger():
 def test_idle_never_rewrites_timestamps():
     idle = packettrain.idle
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     before = [p["time_ms"] for p in packets]
@@ -1066,8 +1068,8 @@ def test_idle_never_rewrites_timestamps():
 def test_flow_playback_absent_unless_requested():
     """Compression is a playback concern and must not be computed by default."""
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = packettrain.parse_rows(lines)
     detail = packettrain.stream_detail(packets, 1)
@@ -1083,8 +1085,8 @@ def _real_file_client(tmp_path, monkeypatch):
     monkeypatch.setattr(ptconfig, "PCAP_DIR", tmp_path)
     (tmp_path / "sample.pcap").write_bytes(b"sample")
     lines = [
-        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
-        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size": "64240"}),
+        row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 30.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
 
     class Completed:

@@ -117,6 +117,7 @@ def _episodes(advertisements, group, direction, origin):
 
 def _recovery_after(group, direction, after_ms, origin):
     """First non-zero window advertised by ``direction`` after ``after_ms``."""
+    candidates = []
     for candidate in group:
         if _direction_of(candidate) != direction:
             continue
@@ -126,8 +127,8 @@ def _recovery_after(group, direction, after_ms, origin):
         if not candidate.get("window_present"):
             continue
         if candidate.get("window", 0) > 0:
-            return candidate_ms
-    return None
+            candidates.append(candidate_ms)
+    return min(candidates) if candidates else None
 
 
 def receiver_window_analysis(group):
@@ -145,6 +146,13 @@ def receiver_window_analysis(group):
     # problem rather than flow control.
     syn_zero = [p for p in stalls if p.get("syn")]
     stalls = [p for p in stalls if not p.get("syn")]
+    # Prefer the dissector's explicit classification when present; fall back to
+    # the raw advertised value so a TShark version without these fields still
+    # works. The two are reported separately, never merged into one number.
+    dissector_stalls = [p for p in group if p.get("zero_window_flag") and not p.get("syn")]
+    probes = [p["frame"] for p in group if p.get("zero_window_probe")]
+    probe_acks = [p["frame"] for p in group if p.get("zero_window_probe_ack")]
+    updates = [p["frame"] for p in group if p.get("window_update")]
 
     if not stalls:
         return {
@@ -213,6 +221,18 @@ def receiver_window_analysis(group):
 
     return {
         "basis": "explicitly advertised zero window on non-SYN segments",
+        "dissector": {
+            "available": bool(dissector_stalls or probes or probe_acks or updates),
+            "zero_window_frames": [p["frame"] for p in dissector_stalls[:20]],
+            "zero_window_count": len(dissector_stalls),
+            "probe_frames": probes[:20],
+            "probe_count": len(probes),
+            "probe_ack_frames": probe_acks[:20],
+            "window_update_frames": updates[:20],
+            "note": ("TShark classifies probes, probe ACKs and window updates "
+                     "explicitly. These counts are observations; the episode "
+                     "list above is the derived stall duration."),
+        },
         "episodes": episodes,
         "episode_count": len(episodes),
         "total_stalled_ms": round(stalled_ms, 3),

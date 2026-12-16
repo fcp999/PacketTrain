@@ -72,6 +72,9 @@ clickable flow bars. Indexed Ethernet PCAPs use the flow manifest without TShark
 Compare captures accepts two explicitly selected streams, matches unique TCP
 sequence/ACK/length/flags signatures and reports unmatched records and signed
 timestamp deltas. Supply an independently known B-minus-A clock offset optionally.
+When at least three unique signatures match in both directions but endpoint
+tuples differ, the comparison reports address/port translation compatibility;
+this does not prove NAT and can also reflect load balancing or proxying.
 It does not prove loss, payload identity, causality or one-way delay. Large
 nonindexed captures remain subject to MAX_PACKETS.
 
@@ -104,6 +107,20 @@ The index stores 32 bytes per TCP packet plus a small SQLite flow manifest. A
 795 MiB, six-million-packet lab capture produced a 185 MiB index in about two
 seconds from a warm filesystem cache. Subsequent small-flow extraction took a
 few milliseconds, followed by TShark's approximately 250 ms startup cost.
+
+Build and verify the indexer with the system Rust toolchain:
+
+```bash
+cd indexer
+cargo test --locked
+cargo build --release --locked
+PYTHONPATH=.. python3 -m pytest ../tests/test_indexer_integration.py -q
+```
+
+`tests/test_indexer_integration.py` indexes the 40-packet edge-case fixture with
+the release binary, checks the six-flow manifest and zero-window count, and
+confirms each extracted flow contains exactly its own frames. The tests skip
+when the binary has not been built.
 
 `MAX_PACKETS` now applies to the selected flow on this indexed path rather than
 to the whole capture. A single connection over that limit is rejected before
@@ -180,3 +197,14 @@ pip install -r requirements.txt pytest
 pytest -q
 PCAP_DIR=./pcaps python app.py
 ```
+
+`python3 -m pytest -q` is the most portable invocation when a system `pytest`
+launcher does not place the repository root on `sys.path`.
+
+The deterministic transport edge-case fixture can be rebuilt with
+`python3 tests/fixtures/build_tcp_edge_cases.py`. It covers spurious and fast
+retransmission, duplicate ACK/SACK recovery, out-of-order arrival, sequence
+gaps, zero-window recovery, and independent window scaling. See
+`docs/TECHNICAL-AUDIT-2026-12.md` and
+`docs/ADVANCED-TCP-TROUBLESHOOTING.md` for the verification results and evidence
+standards.

@@ -59,16 +59,40 @@ def parse_rows(lines):
             "fin": flag_set(p, bits, "tcp.flags.fin", 0x01),
             "rst": flag_set(p, bits, "tcp.flags.reset", 0x04),
             "psh": flag_set(p, bits, "tcp.flags.push", 0x08),
+            "retransmission": bool(p["tcp.analysis.retransmission"]),
+            "fast_retransmission": bool(p["tcp.analysis.fast_retransmission"]),
+            "spurious_retransmission": bool(p["tcp.analysis.spurious_retransmission"]),
+            "out_of_order": bool(p["tcp.analysis.out_of_order"]),
+            "previous_segment_not_captured": bool(p["tcp.analysis.lost_segment"]),
+            # TShark's own zero-window classification. Kept separate from the raw
+            # window value so a probe/update can be named rather than inferred
+            # from sequence numbers.
+            "zero_window_flag": bool(p["tcp.analysis.zero_window"]),
+            "zero_window_probe": bool(p["tcp.analysis.zero_window_probe"]),
+            "zero_window_probe_ack": bool(p["tcp.analysis.zero_window_probe_ack"]),
+            "window_update": bool(p["tcp.analysis.window_update"]),
+            "window_full": bool(p["tcp.analysis.window_full"]),
+            # Backward-compatible aggregate used by the existing UI. Keep the
+            # specific evidence above so analysis does not collapse three
+            # different TShark conclusions into one boolean.
             "retrans": any(p[field] for field in (
                 "tcp.analysis.retransmission", "tcp.analysis.fast_retransmission",
                 "tcp.analysis.spurious_retransmission")),
             "dup_ack": bool(p["tcp.analysis.duplicate_ack"]),
             "sack": bool(p["tcp.options.sack_le"]),
-            "window": num(p["tcp.window_size"]),
+            # SACK blocks are multi-value fields: index i of each list is one
+            # block's left and right edge. Keeping them paired is what makes a
+            # scoreboard possible; a bare "has SACK" flag cannot show DSACK or
+            # reneging.
+            "sack_blocks": _sack_blocks(p),
+            "dsack": bool(p["tcp.options.sack.dsack_le"]),
+            # TShark's tcp.window_size is already scaled. Request the literal
+            # 16-bit header value and apply the negotiated shift exactly once.
+            "window": num(p["tcp.window_size_value"]),
             # Distinguishes "advertised 0" from "field absent": a sliced capture
             # or a non-TCP row leaves the field empty and must not be read as a
             # receiver zero-window stall.
-            "window_present": p["tcp.window_size"] != "",
+            "window_present": p["tcp.window_size_value"] != "",
             "ack_rtt_ms": (decimal(p["tcp.analysis.ack_rtt"]) or 0) * 1000,
             "mss": num(p["tcp.options.mss_val"]),
             "tls_handshake": p["tls.handshake.type"],
@@ -92,6 +116,33 @@ def parse_rows(lines):
         })
     return packets
 
+
+
+def _value_list(text):
+    """TShark multi-occurrence field as a list of ints, dropping blanks."""
+    if not text:
+        return []
+    out = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(int(part))
+        except ValueError:
+            continue
+    return out
+
+
+def _sack_blocks(fields):
+    """Pair SACK left/right edges into blocks, preserving wire order."""
+    lefts = _value_list(fields["tcp.options.sack_le"])
+    rights = _value_list(fields["tcp.options.sack_re"])
+    blocks = []
+    for left, right in zip(lefts, rights):
+        if right >= left:
+            blocks.append({"left": left, "right": right, "bytes": right - left})
+    return blocks
 
 
 def slicing_report(packets):
