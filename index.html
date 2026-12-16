@@ -482,6 +482,7 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  function ackOf(p,dataDir){return p.ack_flag?unwrap(p.ack,bases[dataDir]):null}
  function ackPoints(dir){const reverse=dir==='out'?'in':'out';return packets.filter(p=>p.direction===reverse&&p.ack_flag).map(p=>[p.time_ms,ackOf(p,dir)]).filter(p=>p[1]!=null)}
  const winHistory=new Map(w.history.filter(p=>p.scaled!=null).map(p=>[p.direction+'|'+p.time_ms,p.scaled]));
+ function ackWindowPoints(dataDir){const reverse=dataDir==='out'?'in':'out',out=[];for(const p of packets){if(p.direction!==reverse)continue;const ack=ackOf(p,dataDir),win=winHistory.get(p.direction+'|'+p.time_ms);if(ack==null||win==null)continue;out.push({time:p.time_ms,ack,win,top:ack+win,frame:p.frame})}return out}
  const traces=[],axisStyle={gridcolor:'#29404c',zeroline:false};
  const eventCounts={SYN:0,FIN:0,RST:0,RETRANS:0,DUPACK:0,SACK:0,ZERO:0};
  function makeTrace(x,y,name,color,axisX,axisY,mode='lines',extras={}){
@@ -528,9 +529,9 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
    makeTrace(ack.map(p=>p[0]),ack.map(p=>p[1]),'Cumulative ACK','#65d88a',axisX,axisY,'lines',
      {line:{color:'#65d88a',width:2,shape:'hv'},customdata:ackFrames,
       hovertemplate:'ACK %{y:,.0f}<br>%{x:.3f} ms<br>frame %{customdata}<extra></extra>'});
-   makeTrace(limit.map(p=>p[0]),limit.map(p=>p[1]),'Receive window edge','#ffd08f',axisX,axisY,'lines',
-     {line:{color:'#ffd08f',width:2,shape:'hv'},customdata:limitFrames,
-      hovertemplate:'ACK + receive window %{y:,.0f}<br>%{x:.3f} ms<br>frame %{customdata}<extra></extra>'});
+   makeTrace(limit.map(p=>p[0]),limit.map(p=>p[1]),'ACK+WIN','#ffd08f',axisX,axisY,'lines',
+     {name:'ACK+WIN',line:{color:'#ffd08f',width:2,shape:'hv'},customdata:limitFrames,
+      hovertemplate:'<b>ACK+WIN %{y:,.0f}</b><br>%{x:.3f} ms<br>frame %{customdata}<extra></extra>'});
    makeTrace(sticks.x,sticks.y,'Data segments',color,axisX,axisY,'lines',
      {line:{color,width:1.5},customdata:sticks.frames,
       hovertemplate:'Data sequence %{y:,.0f}<br>%{x:.3f} ms<br>frame %{customdata}<extra></extra>'});
@@ -553,11 +554,10 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  renderDir('out','x','y');renderDir('in','x2','y2');
  const ranges={};
  for(const [dir,axisY] of [['out','y'],['in','y2']]){
-   let low=Infinity,high=-Infinity;
-   for(const trace of traces.filter(t=>t.yaxis===axisY)){
-     for(const value of trace.y){if(Number.isFinite(value)){low=Math.min(low,value);high=Math.max(high,value)}}
-   }
-   if(!Number.isFinite(low)){low=0;high=1}
+   const vals=[];
+   for(const trace of traces.filter(t=>t.yaxis===axisY))for(const value of trace.y)if(Number.isFinite(value))vals.push(value);
+   for(const p of ackWindowPoints(dir))vals.push(p.top);
+   let low=vals.length?Math.min(...vals):0,high=vals.length?Math.max(...vals):1;
    const pad=Math.max(1,(high-low)*.04);ranges[axisY]=[low-pad,high+pad];
  }
  const ready=plot('gTsg',traces,{
