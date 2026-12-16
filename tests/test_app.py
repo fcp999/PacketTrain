@@ -59,6 +59,77 @@ def test_https_needs_visible_hello():
     assert packettrain.analyze_https(packets, ("192.0.2.1", 50000)) is None
 
 
+def test_https_cipher_version_group_and_rating():
+    lines = [
+        row(1, 10.0, 1, 1, 0, {"tcp.flags.syn": "1"}),
+        row(2, 10.10, 1, 2, 300, {
+            "tls.handshake.type": "1", "tls.record.content_type": "22",
+            "tls.handshake.version": "0x0303",
+            "tls.handshake.extensions.supported_version": "0x0304,0x0303",
+            "tls.handshake.ciphersuite": "0x1302,0x1301,0x0005",
+            "tls.handshake.extensions_supported_group": "0x001d,0x0017",
+            "tls.handshake.sig_hash_alg": "0x0403,0x0201",
+            "tls.handshake.extensions_server_name": "example.test",
+            "tls.handshake.extensions_alpn_str": "h2,http/1.1"}),
+        row(3, 10.35, 1, 3, 120, {
+            "tls.handshake.type": "2", "tls.record.content_type": "22",
+            "tls.handshake.version": "0x0303",
+            "tls.handshake.extensions.supported_version": "0x0304",
+            "tls.handshake.ciphersuite": "0x1302",
+            "tls.handshake.extensions_key_share_group": "0x001d"}),
+        row(4, 10.36, 1, 4, 900, {"tls.record.content_type": "23"}),
+    ]
+    packets = packettrain.parse_rows(lines)
+    for p in (packets[2], packets[3]):
+        p.update(src="198.51.100.2", dst="192.0.2.1", sport=443, dport=50000)
+    tls = packettrain.analyze_https(packets, ("192.0.2.1", 50000))
+    assert tls["tls_version_negotiated"] == {"hex": "0x0304", "name": "TLS 1.3"}
+    assert tls["cipher_suite_selected"] == {"hex": "0x1302", "name": "TLS_AES_256_GCM_SHA384"}
+    assert [item["hex"] for item in tls["cipher_suites_offered"]] == ["0x1302", "0x1301", "0x0005"]
+    assert tls["cipher_selected_was_offered"] is True
+    assert tls["key_exchange_group_selected"] == {"hex": "0x001d", "name": "x25519"}
+    assert tls["weak_signature_algorithms"] == ["0x0201"]
+    assert tls["crypto_rating"] == "Excellent"
+    assert any("deprecated/weak" in reason for reason in tls["crypto_reasons"])
+
+
+def test_https_certificate_expiry_self_signed_and_alert():
+    lines = [
+        row(1, 1630077605.0, 1, 1, 0, {"tcp.flags.syn": "1"}),
+        row(2, 1630077605.1, 1, 2, 300, {
+            "tls.handshake.type": "1", "tls.record.content_type": "22",
+            "tls.handshake.version": "0x0303",
+            "tls.handshake.ciphersuite": "0xc030,0x002f,0x0005",
+            "tls.handshake.extensions_server_name": "www.netscout.com"}),
+        row(3, 1630077605.2, 1, 3, 120, {
+            "tls.handshake.type": "2,11", "tls.record.content_type": "22",
+            "tls.handshake.version": "0x0303", "tls.handshake.ciphersuite": "0xc030",
+            "tls.handshake.server_named_curve": "0x001d",
+            "x509af.utcTime": "2021-04-28 22:01:06 (UTC),2026-04-27 22:01:06 (UTC)",
+            "x509sat.PrintableString": "US,Engg,Westford,www.netscout.com,US,Engg,Westford,www.netscout.com",
+            "x509ce.dNSName": "www.netscout.com",
+            "pkcs1.modulus": "00" + "ab" * 512,
+            "x509af.algorithm.id": "1.2.840.113549.1.1.11,1.2.840.113549.1.1.1"}),
+        row(4, 1630077605.3, 1, 4, 50, {
+            "tls.alert_message.level": "2", "tls.alert_message.desc": "45"}),
+    ]
+    packets = packettrain.parse_rows(lines)
+    packets[2].update(src="198.51.100.2", dst="192.0.2.1", sport=443, dport=50000)
+    tls = packettrain.analyze_https(packets, ("192.0.2.1", 50000))
+    assert tls["crypto_rating"] == "Good"
+    assert tls["key_exchange_group_selected"] == {"hex": "0x001d", "name": "x25519"}
+    cert = tls["certificate"]
+    assert cert["common_name"] == "www.netscout.com"
+    assert cert["self_signed"] is True
+    assert cert["key_bits"] == 4096
+    assert cert["signature_algorithm"] == "sha256WithRSA"
+    assert cert["san"] == ["www.netscout.com"]
+    assert cert["days_to_expiry_at_capture"] == 1704
+    assert cert["valid_at_capture"] is True
+    assert tls["alerts"] == [{"frame": 4, "level": "fatal", "code": 45,
+                               "name": "certificate_expired"}]
+
+
 def test_files_stay_inside_mount(tmp_path, monkeypatch):
     monkeypatch.setattr(ptconfig, "PCAP_DIR", tmp_path)
     (tmp_path / "good.pcap").write_bytes(b"capture")

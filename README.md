@@ -23,8 +23,14 @@ claim to measure actual one-way delay.
 ## HTTPS / TLS view
 
 When TShark sees a TLS ClientHello or ServerHello in a TCP stream, the flow
-page shows visible handshake milestones, offered SNI and ALPN, and the traffic
-pattern of later ciphertext. ClientHello to ServerHello is an observed
+page shows visible handshake milestones, offered SNI and ALPN, the negotiated
+TLS version, key-exchange group, cipher suites offered versus selected, a
+strength rating, TLS alerts, and JA3/JA3S/JA4 fingerprints when TShark exposes
+them. If the Certificate handshake is readable (TLS 1.2 and below), the leaf
+certificate's subject, issuer, key size, validity dates, days to expiry at
+capture and now, SANs and self-signed status are shown. Certificate expiry and
+identity are not visible for TLS 1.3, which encrypts the Certificate message.
+ClientHello to ServerHello is an observed
 interval: at a client-side capture it includes the network round trip and
 server handling; near the server it mostly reflects server handling. The
 ServerHello to first server ciphertext interval is an encrypted-handshake

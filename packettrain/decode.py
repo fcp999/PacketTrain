@@ -100,6 +100,26 @@ def parse_rows(lines):
             "tls_sni": p["tls.handshake.extensions_server_name"],
             "tls_alpn": p["tls.handshake.extensions_alpn_str"],
             "tls_version": p["tls.handshake.version"],
+            "tls_supported_version": _hex_codes(p["tls.handshake.extensions.supported_version"]),
+            "tls_cipher_suites": _hex_codes(p["tls.handshake.ciphersuite"]),
+            "tls_supported_groups": _hex_codes(p["tls.handshake.extensions_supported_group"]),
+            "tls_key_share_group": _first(_hex_codes(p["tls.handshake.extensions_key_share_group"])),
+            "tls_server_named_curve": _first(_hex_codes(p["tls.handshake.server_named_curve"])),
+            "tls_sig_algs": _hex_codes(p["tls.handshake.sig_hash_alg"]),
+            "tls_alert_level": num(p["tls.alert_message.level"], None),
+            "tls_alert_desc": num(p["tls.alert_message.desc"], None),
+            "tls_ja3": p.get("tls.handshake.ja3", ""),
+            "tls_ja3_full": p.get("tls.handshake.ja3_full", ""),
+            "tls_ja3s": p.get("tls.handshake.ja3s", ""),
+            "tls_ja4": p.get("tls.handshake.ja4", ""),
+            "tls_ja4_r": p.get("tls.handshake.ja4_r", ""),
+            "x509_utc_times": _csv(p["x509af.utcTime"]),
+            "x509_gen_times": _csv(p["x509af.generalizedTime"]),
+            "x509_printable": _csv(p["x509sat.PrintableString"]),
+            "x509_utf8": _csv(p["x509sat.UTF8String"]),
+            "x509_dns": _csv(p["x509ce.dNSName"]),
+            "x509_modulus": p["pkcs1.modulus"],
+            "x509_algorithm_oids": _csv(p["x509af.algorithm.id"]),
             "ttl": num(p["ip.ttl"]) or num(p["ipv6.hlim"]),
             # Window scale shift advertised in this packet's own options, if any.
             # Only SYNs carry it; the value in a SYN's window field is unscaled.
@@ -132,6 +152,28 @@ def _value_list(text):
         except ValueError:
             continue
     return out
+
+
+def _csv(text):
+    """TShark multi-occurrence string field as a list, dropping blanks."""
+    if not text:
+        return []
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _hex_codes(text):
+    """Normalise TShark hex codes (0x0304) into lowercase four-digit strings."""
+    out = []
+    for part in _csv(text):
+        value = part.lower()
+        if value.startswith("0x"):
+            value = "0x" + value[2:].zfill(4)
+        out.append(value)
+    return out
+
+
+def _first(values):
+    return values[0] if values else None
 
 
 def _sack_blocks(fields):

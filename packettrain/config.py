@@ -1,5 +1,6 @@
 """Configuration and captured-file access limits."""
 import os
+import subprocess
 from pathlib import Path
 
 from flask import abort
@@ -26,9 +27,42 @@ FIELDS = [
     "tcp.analysis.ack_rtt", "tcp.options.mss_val",
     "tls.handshake.type", "tls.record.content_type", "tls.handshake.extensions_server_name",
     "tls.handshake.extensions_alpn_str", "tls.handshake.version",
+    "tls.handshake.extensions.supported_version", "tls.handshake.ciphersuite",
+    "tls.handshake.extensions_supported_group",
+    "tls.handshake.extensions_key_share_group", "tls.handshake.server_named_curve",
+    "tls.handshake.sig_hash_alg",
+    "tls.alert_message.level", "tls.alert_message.desc",
+    "x509af.utcTime", "x509af.generalizedTime", "x509sat.PrintableString",
+    "x509sat.UTF8String", "x509ce.dNSName", "pkcs1.modulus", "x509af.algorithm.id",
     "ip.ttl", "ipv6.hlim", "tcp.options.wscale.shift",
     "tcp.options.sack_perm", "tcp.options.timestamp.tsval", "tcp.options",
 ]
+
+# Fingerprint fields exist in Wireshark 4.2+ but not in older TShark builds.
+# A field name TShark does not know makes the whole extraction fail, so only
+# request them when the installed TShark reports them.
+_OPTIONAL_FIELDS = [
+    "tls.handshake.ja3", "tls.handshake.ja3_full", "tls.handshake.ja3s",
+    "tls.handshake.ja4", "tls.handshake.ja4_r",
+]
+
+
+def _tshark_field_names():
+    try:
+        result = subprocess.run(["tshark", "-G", "fields"], capture_output=True,
+                                text=True, timeout=30, check=False)
+    except Exception:
+        return set()
+    names = set()
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) > 2 and parts[0] == "F":
+            names.add(parts[2])
+    return names
+
+
+_available = _tshark_field_names()
+FIELDS.extend([field for field in _OPTIONAL_FIELDS if field in _available])
 
 
 def capture_dir():
