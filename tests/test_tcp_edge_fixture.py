@@ -13,8 +13,10 @@ FIXTURE = Path(__file__).parent / "fixtures" / "tcp_edge_cases.pcap"
 
 
 @pytest.mark.skipif(shutil.which("tshark") is None, reason="TShark is not installed")
-def test_edge_fixture_matches_expected_transport_story():
-    packets = read_capture(FIXTURE)
+def test_edge_fixture_matches_expected_transport_story(tmp_path):
+    fixture = tmp_path / "tcp_edge_cases.pcap"
+    shutil.copyfile(FIXTURE, fixture)
+    packets = read_capture(fixture)
     assert len(packets) == 40
 
     spurious = stream_detail(packets, 0)["retransmissions"]
