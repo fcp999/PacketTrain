@@ -32,8 +32,8 @@ FIELDS = [
     "tls.handshake.extensions_key_share_group", "tls.handshake.server_named_curve",
     "tls.handshake.sig_hash_alg",
     "tls.alert_message.level", "tls.alert_message.desc",
-    "x509af.utcTime", "x509af.generalizedTime", "x509sat.PrintableString",
-    "x509sat.UTF8String", "x509ce.dNSName", "pkcs1.modulus", "x509af.algorithm.id",
+    "x509af.utcTime", "x509af.generalizedTime", "x509sat.printableString",
+    "x509sat.uTF8String", "x509ce.dNSName", "pkcs1.modulus", "x509af.algorithm.id",
     "ip.ttl", "ipv6.hlim", "tcp.options.wscale.shift",
     "tcp.options.sack_perm", "tcp.options.timestamp.tsval", "tcp.options",
 ]

@@ -106,7 +106,7 @@ def test_https_certificate_expiry_self_signed_and_alert():
             "tls.handshake.version": "0x0303", "tls.handshake.ciphersuite": "0xc030",
             "tls.handshake.server_named_curve": "0x001d",
             "x509af.utcTime": "2021-04-28 22:01:06 (UTC),2026-04-27 22:01:06 (UTC)",
-            "x509sat.PrintableString": "US,Engg,Westford,www.netscout.com,US,Engg,Westford,www.netscout.com",
+            "x509sat.printableString": "US,Engg,Westford,www.netscout.com,US,Engg,Westford,www.netscout.com",
             "x509ce.dNSName": "www.netscout.com",
             "pkcs1.modulus": "00" + "ab" * 512,
             "x509af.algorithm.id": "1.2.840.113549.1.1.11,1.2.840.113549.1.1.1"}),
