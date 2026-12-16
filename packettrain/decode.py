@@ -118,7 +118,7 @@ def parse_rows(lines):
             "x509_printable": _csv(p["x509sat.PrintableString"]),
             "x509_utf8": _csv(p["x509sat.UTF8String"]),
             "x509_dns": _csv(p["x509ce.dNSName"]),
-            "x509_modulus": p["pkcs1.modulus"],
+            "x509_modulus": _first(_csv(p["pkcs1.modulus"])),
             "x509_algorithm_oids": _csv(p["x509af.algorithm.id"]),
             "ttl": num(p["ip.ttl"]) or num(p["ipv6.hlim"]),
             # Window scale shift advertised in this packet's own options, if any.
@@ -162,12 +162,14 @@ def _csv(text):
 
 
 def _hex_codes(text):
-    """Normalise TShark hex codes (0x0304) into lowercase four-digit strings."""
+    """Normalise TShark codes (0x0304 or decimal 772) into 0x hex strings."""
     out = []
     for part in _csv(text):
         value = part.lower()
         if value.startswith("0x"):
             value = "0x" + value[2:].zfill(4)
+        elif value.isdigit():
+            value = "0x%04x" % int(value)
         out.append(value)
     return out
 
@@ -221,7 +223,7 @@ def _field_command(path):
     command = ["tshark", "-n", "-r", str(path), "-Y", "tcp", "-T", "fields"]
     for field in FIELDS:
         command += ["-e", field]
-    command += ["-E", "occurrence=f", "-E", "quote=n"]
+    command += ["-E", "occurrence=a", "-E", "quote=n"]
     return command
 
 
