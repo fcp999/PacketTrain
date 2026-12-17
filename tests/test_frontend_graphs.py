@@ -29,3 +29,12 @@ def test_workspace_has_panel_promotion_and_stream_navigation():
     assert "slot.after(panel)" in HTML
     assert "select.selectedIndex=next;updateStreamNav();loadSelectedFlow()" in HTML
     assert "setGraphsVisible(false)" in HTML
+
+
+def test_activity_plot_reserves_its_rendered_height():
+    # Plotly can draw beyond a fixed-height host and obscure the next table.
+    handler = HTML.split("$('loadActivity').onclick=async()=>", 1)[1].split("}catch", 1)[0]
+    assert "const el=$('activityPlot')" in handler
+    assert handler.index("el.style.height=") < handler.index("Plotly.react(el,")
+    assert "autosize:true" in handler
+    assert "$('activityPlot').style.removeProperty('height')" in HTML
