@@ -1590,12 +1590,12 @@ def test_match_skips_detail_and_flow_exposes_integrity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("rtt", [0.02, 0.4, 1, 20, 33, 200, 600])
-def test_auto_speed_targets_three_seconds_one_way(rtt):
+def test_auto_speed_targets_two_seconds_one_way(rtt):
     from packettrain.idle import auto_speed
     speed = auto_speed(rtt)
-    assert (rtt / 2) * 30 / speed == pytest.approx(3000, abs=4)
+    assert (rtt / 2) * 30 / speed == pytest.approx(2000, abs=3)
     if rtt == 20:
-        assert speed == pytest.approx(0.1)
+        assert speed == pytest.approx(0.15, rel=0.0012)
 
 
 def test_auto_speed_fallback_and_slider_limits():

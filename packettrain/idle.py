@@ -21,11 +21,11 @@ SPEED_MAX = 10000.0
 
 
 def auto_speed(rtt_ms):
-    """Match the browser's three-second one-way trip and log10 slider."""
+    """Match the browser's two-second one-way trip and log10 slider."""
     if not rtt_ms or rtt_ms <= 0:
         return 1.0
     # One capture ms lasts 30 wall ms at 1x.
-    speed = min(SPEED_MAX, max(SPEED_MIN, (rtt_ms / 2) * 30 / 3000))
+    speed = min(SPEED_MAX, max(SPEED_MIN, (rtt_ms / 2) * 30 / 2000))
     return 10 ** round(math.log10(speed), 3)
 
 

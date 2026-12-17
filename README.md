@@ -181,9 +181,9 @@ Use the **↑** control on any analysis panel or individual graph to move it dir
 - Local dot launch times use captured timestamps. Incoming dots arrive at the
   capture endpoint at their captured timestamps; their remote launch is
   estimated by subtracting RTT/2.
-- **Auto** targets three seconds per one-way crossing using the RTT override
+- **Auto** targets two seconds per one-way crossing using the RTT override
   when set, otherwise the stream estimate. At 20 ms RTT, the 10 ms flight
-  takes three seconds at 1/10× on the teaching clock. Manual speed stays
+  takes two seconds at 1/6.67× on the teaching clock. Manual speed stays
   selected until you click Auto or load another stream.
 - Data records are length-scaled rectangles. Their width represents modeled
   serialization time relative to estimated one-way transit, with limits to
