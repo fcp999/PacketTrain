@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from flask import abort
 
+from .integrity import endpoints, capture_integrity
 from .decode import slicing_report
 from .behavior import classify_stream
 from .https import analyze_https
@@ -108,13 +109,13 @@ def summarize(packets):
         groups[packet["stream"]].append(packet)
     results = []
     for stream, group in sorted(groups.items()):
-        first = next((p for p in group if p["syn"] and not p["ack_flag"]), group[0])
+        client, server, basis = endpoints(group)
         results.append({
-            "id": stream, "client": first["src"], "server": first["dst"],
-            "client_port": first["sport"], "server_port": first["dport"],
+            "id": stream, "client": client[0], "server": server[0], "role_basis": basis,
+            "client_port": client[1], "server_port": server[1],
             "packets": len(group), "bytes": sum(p["length"] for p in group),
             "duration_ms": round((group[-1]["ts"] - group[0]["ts"]) * 1000, 2),
-            "pattern": classify_stream(group, (first["src"], first["sport"]))["label"],
+            "pattern": classify_stream(group, client)["label"],
         })
     return results
 
@@ -194,6 +195,7 @@ def stream_detail(packets, stream):
     delayed_ack = delayed_ack_nagle_analysis(group, mss[0] if mss else 1460)
     return {"summary": summary, "rtt_ms": round(rtt, 2) if rtt is not None else None,
             "rtt_source": source, "capture_side": side, "position": position,
+            "integrity": capture_integrity(accounting_input, summary["role_basis"]),
             "accounting": tcp_detail, "phases": phases, "symptoms": symptoms,
             "fingerprint": fingerprints,
             "handshake_legs_ms": [round(leg1, 3), round(leg2, 3)] if leg1 is not None and leg2 is not None else None,

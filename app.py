@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
+from packettrain.integrity import endpoints
 from packettrain.accounting import stream_detail, summarize
 from packettrain.behavior import classify_stream
 from packettrain.config import EXTENSIONS, FIELDS, MAX_BYTES, MAX_PACKETS, capture_dir, capture_path  # noqa: F401
@@ -108,8 +109,7 @@ def _comparison_packets(path, selected):
         packets = [p for p in read_capture(path) if p["stream"] == selected]
     if not packets:
         abort(404, "Comparison stream not found")
-    first = next((p for p in packets if p["syn"] and not p["ack_flag"]), packets[0])
-    client = (first["src"], first["sport"])
+    client, _, _ = endpoints(packets)
     for p in packets:
         p["direction"] = "out" if (p["src"],p["sport"]) == client else "in"
     return packets
@@ -399,13 +399,16 @@ def match():
     once is weak evidence; the same family across many connections is stronger.
     """
     packets = read_capture(capture_path(request.args.get("file", "")))
+    groups = {}
+    for packet in packets:
+        groups.setdefault(packet["stream"], []).append(packet)
     per_stream = []
-    for summary in summarize(packets):
-        detail = stream_detail(packets, summary["id"])
-        row = {"id": summary["id"], "client": summary["client"],
-               "server": summary["server"], "port": summary["server_port"]}
+    for stream, group in sorted(groups.items()):
+        client, server, basis = endpoints(group)
+        fp = fingerprint.fingerprint_endpoint(group, client)
+        row = {"id": stream, "client_ip": client[0], "server_ip": server[0],
+               "port": server[1], "role_basis": basis}
         for side in ("client", "server"):
-            fp = detail.get("fingerprint") or {}
             row[side] = fp.get(side) or {}
         per_stream.append(row)
     return jsonify({"streams": len(per_stream),

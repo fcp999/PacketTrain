@@ -92,8 +92,8 @@ def test_activity_rows_cover_every_flow(indexed):
 def test_pcapng_indexes_and_extracts_same_flows(indexed, tmp_path):
     source = tmp_path / "tcp_edge_cases.pcapng"
     subprocess.run(
-        ["tshark", "-n", "-r", str(FIXTURE), "-w", str(source), "-F", "pcapng"],
-        capture_output=True, text=True, check=True,
+        ["editcap", "-F", "pcapng", str(FIXTURE), str(source)],
+        check=True,
     )
     state = indexing.request_index(source)
     assert state["state"] in {"indexing", "ready"}
