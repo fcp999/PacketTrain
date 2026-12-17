@@ -311,14 +311,7 @@ def bootstrap():
     if selected not in {item["id"] for item in summaries}:
         abort(404, "TCP stream not found")
     detail = stream_detail(packets, selected)
-    rtt_ms = detail.get("rtt_ms")
-    auto_speed = min(idle.SPEED_MAX, max(idle.SPEED_MIN, 500.0 / rtt_ms)) \
-        if rtt_ms and rtt_ms > 0 else 1.0
-    # Match the log slider's 0.05 step quantization so the browser can reuse
-    # this model without triggering another capture scan.
-    slider_step = 0.05
-    slider_value = round(math.log10(auto_speed) / slider_step) * slider_step
-    effective_speed = 10 ** slider_value
+    effective_speed = idle.auto_speed(detail.get("rtt_ms"))
     detail["playback"] = idle.timeline(
         detail["packets"], mode="smart", speed=effective_speed
     )

@@ -1181,8 +1181,7 @@ def test_flow_playback_rejects_bad_speed(tmp_path, monkeypatch):
     assert client.get("/api/flow?file=sample.pcap&stream=1&speed=abc").status_code == 400
     # Above the shared ceiling is still rejected.
     assert client.get("/api/flow?file=sample.pcap&stream=1&speed=99999").status_code == 400
-    # But a fast auto speed must be accepted: a 0.4 ms RTT yields ~1122x, and
-    # rejecting it silently broke the entire playback path.
+    # Fast manual settings remain valid.
     assert client.get("/api/flow?file=sample.pcap&stream=1&speed=1122").status_code == 200
     assert client.get("/api/flow?file=sample.pcap&stream=1&speed=10000").status_code == 200
     assert client.get("/api/flow?file=sample.pcap&stream=1&speed=0.0001").status_code == 200
@@ -1588,3 +1587,19 @@ def test_match_skips_detail_and_flow_exposes_integrity(tmp_path, monkeypatch):
     assert result["integrity"]["issues"][0]["frames"] == [1]
     monkeypatch.setattr(packettrain, "stream_detail", None)
     assert client.get("/api/match?file=sample.pcap").status_code == 200
+
+
+@pytest.mark.parametrize("rtt", [0.02, 0.4, 1, 20, 33, 200, 600])
+def test_auto_speed_targets_three_seconds_one_way(rtt):
+    from packettrain.idle import auto_speed
+    speed = auto_speed(rtt)
+    assert (rtt / 2) * 30 / speed == pytest.approx(3000, abs=4)
+    if rtt == 20:
+        assert speed == pytest.approx(0.1)
+
+
+def test_auto_speed_fallback_and_slider_limits():
+    from packettrain.idle import auto_speed, SPEED_MIN, SPEED_MAX
+    assert auto_speed(None) == auto_speed(0) == 1
+    assert auto_speed(0.001) == SPEED_MIN
+    assert auto_speed(3000000) == SPEED_MAX

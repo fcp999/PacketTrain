@@ -11,10 +11,23 @@ playback pacing, and every compressed interval keeps its duration, boundaries
 and an expansion option.
 """
 
+import math
+
+
 # Playback speed bounds, shared with the API's request validation. The UI slider
 # spans the same range; deriving both from here keeps them from drifting.
 SPEED_MIN = 0.0001
 SPEED_MAX = 10000.0
+
+
+def auto_speed(rtt_ms):
+    """Match the browser's three-second one-way trip and log10 slider."""
+    if not rtt_ms or rtt_ms <= 0:
+        return 1.0
+    # One capture ms lasts 30 wall ms at 1x.
+    speed = min(SPEED_MAX, max(SPEED_MIN, (rtt_ms / 2) * 30 / 3000))
+    return 10 ** round(math.log10(speed), 3)
+
 
 MODES = {
     "version": "2026-09-26.1",
