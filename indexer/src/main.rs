@@ -140,6 +140,7 @@ struct ParsedPacket {
     flags: u8,
     payload: u32,
     zero_window: bool,
+    seq: u32,
 }
 
 #[derive(Debug)]
@@ -169,6 +170,10 @@ struct Flow {
     fin_mask: u8,
     rst_seen: bool,
     zero_window_events: u64,
+    payload_frontier: [Option<u32>; 2],
+    behind_frontier: u64,
+    syn_attempts: u64,
+    synack_count: u64,
     closed: bool,
     first_ref: u64,
     last_ref: u64,
@@ -310,6 +315,7 @@ fn parse_tcp(packet: &[u8], linktype: u32) -> Option<ParsedPacket> {
             flags: 0,
             payload: 0,
             zero_window: false,
+            seq: 0,
         });
     }
     if packet.len() < tcp_off + 20 {
@@ -328,6 +334,7 @@ fn parse_tcp(packet: &[u8], linktype: u32) -> Option<ParsedPacket> {
         non_initial_fragment: false,
         src_is_left,
         flags: packet[tcp_off + 13],
+        seq: u32::from_be_bytes(packet[tcp_off+4..tcp_off+8].try_into().ok()?),
         payload: declared_end.saturating_sub(tcp_off + data_off) as u32,
         zero_window: u16::from_be_bytes(packet[tcp_off+14..tcp_off+16].try_into().ok()?) == 0
             && (packet[tcp_off+13] & 0x10 != 0)
@@ -459,6 +466,10 @@ impl StreamIndex {
                     fin_mask: 0,
                     rst_seen: false,
                     zero_window_events: 0,
+                    payload_frontier: [None; 2],
+                    behind_frontier: 0,
+                    syn_attempts: 0,
+                    synack_count: 0,
                     closed: false,
                     first_ref: NO_REF,
                     last_ref: NO_REF,
@@ -491,6 +502,28 @@ impl StreamIndex {
             let fin = parsed.flags & 1 != 0;
             let rst = parsed.flags & 4 != 0;
             flow.handshake_seen |= syn;
+            if syn {
+                if parsed.flags & 0x10 == 0 {
+                    flow.syn_attempts += 1;
+                } else {
+                    flow.synack_count += 1;
+                }
+            }
+            // A low sequence can be reordering or duplication as well as a retry.
+            if parsed.payload > 0 {
+                let side = parsed.src_is_left as usize;
+                let start = parsed.seq.wrapping_add(syn as u32);
+                let end = start.wrapping_add(parsed.payload);
+                let frontier = flow.payload_frontier[side];
+                if let Some(high) = frontier {
+                    if (start.wrapping_sub(high) as i32) < 0 {
+                        flow.behind_frontier += 1;
+                    }
+                }
+                if frontier.map_or(true, |high| (end.wrapping_sub(high) as i32) > 0) {
+                    flow.payload_frontier[side] = Some(end);
+                }
+            }
             // Any ACK-without-SYN or payload-bearing segment proves the
             // handshake, if captured at all, is behind us. A SYN that follows
             // is therefore a reopen rather than a retransmitted handshake.
@@ -801,6 +834,7 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
        packets INTEGER NOT NULL,captured_bytes INTEGER NOT NULL,payload_bytes INTEGER NOT NULL,
        left_payload_bytes INTEGER NOT NULL,right_payload_bytes INTEGER NOT NULL,client_is_left INTEGER NOT NULL,
        syn_seen INTEGER NOT NULL,fin_mask INTEGER NOT NULL,rst_seen INTEGER NOT NULL,zero_window_events INTEGER NOT NULL,closed INTEGER NOT NULL,first_ref INTEGER NOT NULL,last_ref INTEGER NOT NULL,
+       behind_frontier INTEGER NOT NULL,syn_attempts INTEGER NOT NULL,synack_count INTEGER NOT NULL,
        analysis_state TEXT NOT NULL DEFAULT 'pending');")?;
     let meta = fs::metadata(source)?;
     let mtime = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
@@ -840,7 +874,7 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             }
         }
         {
-            let mut st=tx.prepare("INSERT INTO flows(id,generation,family,left_addr,left_port,right_addr,right_port,first_frame,last_frame,first_ts_ns,last_ts_ns,packets,captured_bytes,payload_bytes,left_payload_bytes,right_payload_bytes,client_is_left,syn_seen,fin_mask,rst_seen,zero_window_events,closed,first_ref,last_ref) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)")?;
+            let mut st=tx.prepare("INSERT INTO flows(id,generation,family,left_addr,left_port,right_addr,right_port,first_frame,last_frame,first_ts_ns,last_ts_ns,packets,captured_bytes,payload_bytes,left_payload_bytes,right_payload_bytes,client_is_left,syn_seen,fin_mask,rst_seen,zero_window_events,closed,first_ref,last_ref,behind_frontier,syn_attempts,synack_count) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)")?;
             for f in &state.flows {
                 st.execute(params![
                     f.id,
@@ -866,7 +900,10 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
                     f.zero_window_events,
                     f.closed as u8,
                     f.first_ref,
-                    f.last_ref
+                    f.last_ref,
+                    f.behind_frontier,
+                    f.syn_attempts,
+                    f.synack_count
                 ])?;
             }
         }

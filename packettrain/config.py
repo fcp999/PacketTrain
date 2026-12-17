@@ -42,6 +42,7 @@ FIELDS = [
 # A field name TShark does not know makes the whole extraction fail, so only
 # request them when the installed TShark reports them.
 _OPTIONAL_FIELDS = [
+    "tcp.analysis.rto",
     "tls.handshake.ja3", "tls.handshake.ja3_full", "tls.handshake.ja3s",
     "tls.handshake.ja4", "tls.handshake.ja4_r",
 ]

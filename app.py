@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
+from packettrain.ranking import rank_streams, packet_counts
 from packettrain.integrity import endpoints
 from packettrain.accounting import stream_detail, summarize
 from packettrain.behavior import classify_stream
@@ -266,6 +267,7 @@ def capture_index():
     if state["state"] == "ready":
         try:
             state["streams"] = indexing.stream_summaries(path)
+            state["ranking"] = rank_streams(state["streams"], indexing.ranking_counts(path))
         except (OSError, sqlite3.Error, ValueError) as exc:
             abort(422, "Could not read flow index: " + str(exc))
     return jsonify(state), (202 if state["state"] == "indexing" else 200)
@@ -317,6 +319,7 @@ def bootstrap():
     )
     return jsonify({
         "streams": summaries if not indexed or request.args.get("include_streams", "1") != "0" else [],
+        "ranking": None if indexed else rank_streams(summaries, packet_counts(packets)),
         "flow": detail,
         "payload": conversation_from_follow_output(
             follow_output, selected, CONVERSATION_PREVIEW_BYTES, 0
@@ -329,7 +332,8 @@ def bootstrap():
 @app.get("/api/streams")
 def streams():
     packets = read_capture(capture_path(request.args.get("file", "")))
-    return jsonify({"streams": summarize(packets)})
+    summaries = summarize(packets)
+    return jsonify({"streams": summaries, "ranking": rank_streams(summaries, packet_counts(packets))})
 
 
 @app.get("/api/flow")

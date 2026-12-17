@@ -59,6 +59,7 @@ def parse_rows(lines):
             "fin": flag_set(p, bits, "tcp.flags.fin", 0x01),
             "rst": flag_set(p, bits, "tcp.flags.reset", 0x04),
             "psh": flag_set(p, bits, "tcp.flags.push", 0x08),
+            "rto_s": decimal(p.get("tcp.analysis.rto")),
             "retransmission": bool(p["tcp.analysis.retransmission"]),
             "fast_retransmission": bool(p["tcp.analysis.fast_retransmission"]),
             "spurious_retransmission": bool(p["tcp.analysis.spurious_retransmission"]),
