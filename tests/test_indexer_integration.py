@@ -114,3 +114,24 @@ def test_pcapng_indexes_and_extracts_same_flows(indexed, tmp_path):
     assert set(out) == {"41004", "443"}
     assert len(out) == 7
 
+
+
+def test_ranking_uses_manifest_without_extracting_flows(indexed, monkeypatch):
+    from packettrain.ranking import rank_streams
+    from packettrain.decode import read_capture
+    from packettrain.ranking import packet_counts
+    from packettrain import config
+    import app
+
+    summaries = indexing.stream_summaries(indexed)
+    counts = indexing.ranking_counts(indexed)
+    assert len(counts) == 6
+    assert sum(r[0] for r in counts.values()) == 1
+    assert sum(r[2] for r in counts.values()) >= 2
+    assert rank_streams(summaries, counts)
+    assert sorted(counts.values()) == sorted(tuple(v) for v in packet_counts(read_capture(indexed)).values())
+    monkeypatch.setattr(config, "PCAP_DIR", indexed.parent)
+    monkeypatch.setattr(app, "read_capture", None)
+    monkeypatch.setattr(indexing, "extracted_flow", None)
+    response = app.app.test_client().get("/api/index", query_string={"file": indexed.name})
+    assert response.get_json()["ranking"] == rank_streams(summaries, counts)

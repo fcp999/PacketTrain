@@ -42,10 +42,20 @@
 #limitRows article{background:#10202b;border:1px solid #345264;padding:14px;border-radius:10px}
 #limitRows button{margin:3px 5px 3px 0}
 #triageCard button.inspect{padding:5px 9px;font-size:12px}
+#rankingCard,#recoveryCard{margin-bottom:15px}
+#rankingCard td,#recoveryCard td{vertical-align:top}
+#rankingCard td:last-child,#recoveryCard td:last-child{white-space:normal;min-width:230px}
+#rankingCard button,#recoveryCard button{font-size:12px;padding:5px 9px;margin:2px}
+#rankingRows .current{background:#23424b}
+#rankingRows strong{color:#a9e85a}
 </style></head><body><main>
-<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.17.0</div></div></header>
+<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.18.0</div></div></header>
 <section class="toolbar"><label>Capture from /pcaps<select id="file"></select></label><button id="refresh">↻ Refresh files</button><label class="streams">TCP stream<select id="stream"></select></label><div class="stream-nav"><button id="prevStream" type="button" title="Previous TCP stream" aria-label="Previous TCP stream">‹</button><button id="nextStream" type="button" title="Next TCP stream" aria-label="Next TCP stream">›</button><button id="load">Load flow</button></div><button id="resetPanels" type="button" title="Restore original panel positions" disabled>Reset layout</button><label>Capture point<select id="side"><option value="auto">Auto-detect</option><option value="client">Near client</option><option value="server">Near server</option></select></label><label>RTT override (ms)<input id="rttOverride" type="number" min="0.001" step="0.1" placeholder="Measured RTT" style="width:140px"></label></section>
 <div id="status" class="status">Choose a capture to begin.</div><div id="priorityPanels" aria-label="Promoted analysis panels"></div>
+<section class="card" id="rankingCard" hidden><h2>Capture priorities</h2>
+<p class="hint small" id="rankingNote"></p>
+<div class="table-wrap"><table class="packet-table"><thead><tr><th>Stream</th><th>Score</th><th>Endpoints</th><th>Records</th><th>Why inspect</th></tr></thead><tbody id="rankingRows"></tbody></table></div>
+</section>
 <section class="card https-card" id="httpsCard" hidden><h2>HTTPS / TLS analysis</h2><p id="httpsIdentity"></p><div id="httpsCrypto"></div><ul id="httpsCryptoReasons"></ul><details id="httpsOfferedWrap" hidden><summary id="httpsOfferedSummary"></summary><p id="httpsOffered"></p></details><p id="httpsCert"></p><ul id="httpsAlerts" hidden></ul><p id="httpsFp" class="small hint"></p><ul id="httpsTiming"></ul><p id="httpsBehavior"></p><p class="small hint" id="httpsLimit"></p></section>
 <section class="card" id="transactionsCard" hidden style="margin-bottom:15px"><h2>Encrypted exchanges / transaction candidates</h2><div id="transactionSummary" class="hint small"></div><div id="transactionPeriod" class="small"></div><div id="transactionHistogram" class="plot" style="height:200px"></div><div class="hint small">Select a row to highlight its packet interval. Byte counts include TLS overhead.</div><div class="table-wrap"><table class="packet-table"><thead><tr><th>#</th><th>Start (ms)</th><th>Client B</th><th>Server B</th><th>Wait (ms)</th><th>Service est. (ms)</th><th>Response span (ms)</th><th>Idle after (ms)</th><th>Frames</th><th>Confidence</th></tr></thead><tbody id="transactionRows"></tbody></table></div><button type="button" id="clearTransactionRange">Clear interval</button><p id="transactionLimit" class="hint small"></p></section>
 <section class="card" id="integrityCard" hidden><h2>Capture integrity</h2>
@@ -59,6 +69,12 @@
 <p class="hint small">A turn measures time between opposite payloads, including intervening ACKs. It can include network and endpoint delays. Same-direction gaps over 200 ms stay unclassified. Zero windows take priority.</p>
 <h3>Throughput by sender</h3><div id="limitRows"></div>
 <p class="hint small" id="modelBasis"></p>
+</section>
+<section class="card" id="recoveryCard" hidden><h2>Retransmission forensics</h2>
+<p id="recoverySummary"></p>
+<div class="table-wrap"><table class="packet-table"><thead><tr><th>Sender / SEQ</th><th>Evidence</th><th>Repeats</th><th>To first retry</th><th>Retry to ACK</th><th>Original to ACK</th><th>Inspect frames</th></tr></thead>
+<tbody id="recoveryRows"></tbody></table></div>
+<p class="hint small">Times include normal transit and ACK delay. Overlapping intervals cannot be added as lost time. ACK means the first observed cumulative ACK covering the range. Nearby duplicate ACKs and SACKs do not prove a trigger. Repeated bytes can reflect capture duplication.</p>
 </section>
 <section class="card" id="diagnosisCard" hidden><h2>Evidence-based diagnosis</h2><div id="diagnosisRows"></div><p class="hint small" id="diagnosisLimit"></p></section>
 <section class="card" id="exchangeFingerprintCard" hidden><h2>Encrypted exchange fingerprints</h2><p class="hint small">Approximate size groups, not application identities. Select a group to inspect its first exchange.</p><div class="table-wrap"><table class="packet-table"><thead><tr><th>Count</th><th>Client B</th><th>Server B</th><th>Median wait</th><th>Max wait</th></tr></thead><tbody id="exchangeFingerprintRows"></tbody></table></div></section>
@@ -208,6 +224,58 @@ function highlightTransactions(){
 $('clearTransactionRange').onclick=()=>clearSelection();
 
 
+function evidenceButton(parent,label,action){
+ const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;parent.append(b);
+}
+function showRanking(data){
+ const rows=$('rankingRows');rows.replaceChildren();
+ const ranked=data?.ranking||[];
+ $('rankingCard').hidden=!data?.streams?.length;
+ if($('rankingCard').hidden)return;
+ const streams=new Map(data.streams.map(s=>[s.id,s]));
+ $('rankingNote').textContent=(ranked.length?'Showing '+ranked.length+' of '+streams.size+' streams. ':'No ranking indicators in '+streams.size+' streams. ')+
+  'Points prioritize review. Lower sequence numbers can reflect retransmission, reordering or duplication. Missing replies may be outside the capture.';
+ for(const item of ranked){
+  const stream=streams.get(item.id),tr=rows.insertRow();tr.dataset.stream=String(item.id);
+  evidenceButton(tr.insertCell(),'#'+item.id+' ↗',()=>{
+   $('stream').value=String(item.id);loadSelectedFlow();
+  });
+  const score=document.createElement('strong');score.textContent=item.score;tr.insertCell().append(score);
+  const address=(ip,port)=>(ip.includes(':')?'['+ip+']':ip)+':'+port;
+  tr.insertCell().textContent=address(stream.client,stream.client_port)+' → '+address(stream.server,stream.server_port);
+  tr.insertCell().textContent=stream.packets.toLocaleString();
+  tr.insertCell().textContent=item.reasons.map(r=>r.evidence+' (+'+r.points+')').join(' · ');
+ }
+}
+function showRecovery(report){
+ const body=$('recoveryRows');body.replaceChildren();
+ $('recoveryCard').hidden=!report?.recovery_count;
+ if($('recoveryCard').hidden)return;
+ const ms=n=>n==null?'—':n.toLocaleString('en-US',{maximumFractionDigits:3})+' ms';
+ $('recoverySummary').textContent=report.repeated_bytes.toLocaleString()+' repeated bytes ('+report.repeated_percent+'%) · '+
+  report.recovery.length+' of '+report.recovery_count+' range groups, longest observed intervals first. Up to eight repeat frames per group.';
+ for(const event of report.recovery){
+  const tr=body.insertRow();
+  for(const value of [event.direction+' / '+event.seq+' +'+event.length,event.signals.join(', ')+' · '+event.status,
+   event.attempts,ms(event.before_retry_ms),ms(event.after_retry_ms)])tr.insertCell().textContent=value;
+  const span=tr.insertCell();
+  if(event.elapsed_ms>0)evidenceButton(span,ms(event.elapsed_ms)+' ↗',()=>{
+   const a=flow.packets.find(p=>p.frame===event.original_frame),b=flow.packets.find(p=>p.frame===event.ack_frame);
+   stop();setTime(a.time_ms);setSelection(null,a.time_ms,b.time_ms);
+   $('rangeNote').textContent='Frames '+a.frame+' to '+b.frame+' · '+ms(event.elapsed_ms);
+  });else span.textContent=ms(event.elapsed_ms);
+  const cell=tr.insertCell();
+  function link(label,frame){
+   if(frame!=null)evidenceButton(cell,label+' #'+frame,()=>{
+    clearSelection();$('rangeNote').textContent='Full conversation';selectPacket(flow.packets.find(p=>p.frame===frame));
+   });
+  }
+  link('Original',event.original_frame);
+  for(const [key,v] of Object.entries(event.context))link(key.replace('_',' ').toUpperCase()+' × '+v.count,v.frame);
+  for(const id of event.retry_frames)link('Repeat',id);
+  link('ACK',event.ack_frame);
+ }
+}
 function showTriage(report,rtt,rate){
  $('triageCard').hidden=!report;
  if(!report)return;
@@ -315,7 +383,7 @@ function showDiagnostics(d, groups){
 let workspaceRequest=0,comparisonRequest=0;
 function resetComparison(){comparisonRequest++;$('compareOutput').replaceChildren();$('runCompare').disabled=false;}
 function resetWorkspaceExtras(){
- $('triageCard').hidden=true;
+ $('triageCard').hidden=true;$('recoveryCard').hidden=true;showRanking(null);
  workspaceRequest++;comparisonRequest++;$('activityNote').textContent='';$('compareOutput').replaceChildren();
  if(window.Plotly&&$('activityPlot').data)Plotly.purge($('activityPlot'));
  $('activityPlot').style.removeProperty('height');
@@ -562,7 +630,7 @@ function renderBounce(){const el=$('bounce');if(!flow||!flow.packets||!flow.pack
  const ticks=5;for(let i=0;i<=ticks;i++){let y=padTop+(H-padTop-padBot)*i/ticks,ms=t0+span*i/ticks;svg('line',{x1:20,y1:y,x2:W-20,y2:y,class:'bounce-tick'},el);let lab=svg('text',{x:14,y:y+4,'text-anchor':'end',class:'bounce-tick-label'},el);lab.textContent=(ms/1000).toFixed(2)+'s'}
  const yFor=ms=>padTop+(H-padTop-padBot)*((ms-t0)/span);
  // Compressed gap discontinuities, drawn across BOTH lanes.
- if(playback){for(const seg of playback.segments.filter(s=>s.kind==='compressed')){let y1=yFor(seg.start_ms),y2=yFor(seg.end_ms);let gl=svg('line',{x1:20,y1:y1,x2:W-20,y2:y2,class:'bounce-gapline'},el);gl.onclick=()=>{let cur=playback.segments.findIndex(s=>s===seg);expandedGaps[seg.start_ms]=!expandedGaps[seg.start_ms];let t=svg('title',{},gl);t.textContent=expandedGaps[seg.start_ms]?'Replay this interval without skipping':'Click to expand and replay without skipping';};let g=svg('text',{x:W/2,y:(y1+y2)/2,'text-anchor':'middle',class:'bounce-gap-label'},el);g.textContent=seg.label}}
+ if(playback){for(const seg of playback.gaps){let y1=yFor(seg.start_ms),y2=yFor(seg.end_ms);let gl=svg('line',{x1:20,y1:y1,x2:W-20,y2:y2,class:'bounce-gapline'},el);gl.onclick=()=>{expandedGaps[seg.start_ms]=!expandedGaps[seg.start_ms];let t=svg('title',{},gl);t.textContent=expandedGaps[seg.start_ms]?'Replay this interval without skipping':'Click to expand and replay without skipping';};let g=svg('text',{x:W/2,y:(y1+y2)/2,'text-anchor':'middle',class:'bounce-gap-label'},el);g.textContent=seg.label}}
  // Arrows: slant from the sending lane to the receiving lane at the packet time.
  for(const p of packets){const outward=p.direction==='out',payload=p.length>0,ms=p.time_ms;if(ms<t0||ms>t1)continue;
   const notable=p.syn||p.fin||p.rst||p.retrans||p.dup_ack||p.sack||(p.window_present&&p.window===0&&p.ack_flag&&!p.syn);
@@ -605,8 +673,10 @@ async function api(path){let r=await fetch(path,{cache:'no-store'}),data=await r
 async function waitForIndex(file){for(;;){let r=await fetch(BASE+'/api/index?file='+encodeURIComponent(file),{cache:'no-store'}),d=await r.json();if(!r.ok&&r.status!==202)throw Error(d.error||'Index request failed');if(d.state==='unsupported')return null;if(d.state==='error')throw Error(d.error||'Flow indexing failed');if(d.state==='ready')return d;let progress=d.frame?` · ${Number(d.frame).toLocaleString()} frames · ${Number(d.flows||0).toLocaleString()} flows`:'';status(`Building flow index${progress}…`);await new Promise(resolve=>setTimeout(resolve,250))}}
 function options(select,items,fmt,value){select.replaceChildren();for(const item of items){let o=document.createElement('option');o.value=value(item);o.textContent=fmt(item);select.append(o)}}
 async function refresh(autoLoad=true){let previous=$('file').value||new URLSearchParams(location.search).get('file')||'';try{let d=await api(BASE+'/api/files');options($('file'),d.files,x=>`${x.name} · ${(x.bytes/1048576).toFixed(1)} MiB`,x=>x.name);$('file').value=previous;if(!$('file').value&&d.files.length)$('file').selectedIndex=0;await streams(autoLoad);if(!flow)status(d.files.length?`${d.files.length} capture(s) found in ${d.directory}`:`No captures found in ${d.directory}${d.error?' ('+d.error+')':''}`)}catch(e){status(e.message,true)}}
-function installCombined(d){resetHttpObjects();updateStreamNav();flow=d.flow;if(!flow)return;userSetSpeed=false;build();if(d.payload){const request=payloadState.request+1;payloadState={frame:null,data:d.payload,view:payloadState.view,loading:false,request};$('payloadCard').hidden=false;showPayload(d.payload)}}
-async function streams(autoLoad=true){const request=++streamRequest,file=$('file').value;flow=null;stop();showPattern(null);showHttps(null);showTransactions(null);showDiagnostics(null,[]);resetWorkspaceExtras();showSlicing(null);showPosition(null);showPhases(null);showSymptoms(null);showFingerprint(null);$('bounceCard').hidden=true;clearGraphs();clearSelection();rowIndex.clear();phaseRows=[];bounceArrows=[];setGraphsVisible(false);clearPayload();$('play').disabled=true;$('step').disabled=true;$('stream').replaceChildren();if(!file)return;try{status('Preparing capture index…');let indexed=await waitForIndex(file),d;if(request!==streamRequest)return;indexedFile=indexed?file:null;if(indexed){d=indexed;options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;const requestedStream=new URLSearchParams(location.search).get('stream');if(requestedStream!==null&&[...$('stream').options].some(o=>o.value===requestedStream))$('stream').value=requestedStream;if(autoLoad&&d.streams.length){status('Extracting and analyzing selected flow…');d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent($('stream').value)}&include_streams=0`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · indexed extraction`)}else status(`${indexed.streams.length} indexed TCP streams in ${file}`)}else{status(autoLoad?'Analyzing capture in one TShark pass…':'Reading TCP streams…');d=await api(BASE+(autoLoad?'/api/bootstrap?file=':'/api/streams?file=')+encodeURIComponent(file));if(request!==streamRequest)return;options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;if(autoLoad&&d.flow){$('stream').value=String(d.flow.summary.id);installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · one TShark pass`)}else status(`${d.streams.length} TCP streams in ${file}`)}}catch(e){status(e.message,true)}}
+function installCombined(d){resetHttpObjects();updateStreamNav();flow=d.flow;if(!flow)return;expandedGaps={};clearSelection();$('rangeNote').textContent='Full conversation';
+ for(const row of $('rankingRows').rows)row.classList.toggle('current',row.dataset.stream===String(flow.summary.id));
+ userSetSpeed=false;build();if(d.payload){const request=payloadState.request+1;payloadState={frame:null,data:d.payload,view:payloadState.view,loading:false,request};$('payloadCard').hidden=false;showPayload(d.payload)}}
+async function streams(autoLoad=true){const request=++streamRequest,file=$('file').value;flow=null;stop();showPattern(null);showHttps(null);showTransactions(null);showDiagnostics(null,[]);resetWorkspaceExtras();showSlicing(null);showPosition(null);showPhases(null);showSymptoms(null);showFingerprint(null);$('bounceCard').hidden=true;clearGraphs();clearSelection();rowIndex.clear();phaseRows=[];bounceArrows=[];setGraphsVisible(false);clearPayload();$('play').disabled=true;$('step').disabled=true;$('stream').replaceChildren();if(!file)return;try{status('Preparing capture index…');let indexed=await waitForIndex(file),d;if(request!==streamRequest)return;indexedFile=indexed?file:null;if(indexed){d=indexed;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;const requestedStream=new URLSearchParams(location.search).get('stream');if(requestedStream!==null&&[...$('stream').options].some(o=>o.value===requestedStream))$('stream').value=requestedStream;if(autoLoad&&d.streams.length){status('Extracting and analyzing selected flow…');d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent($('stream').value)}&include_streams=0`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · indexed extraction`)}else status(`${indexed.streams.length} indexed TCP streams in ${file}`)}else{status(autoLoad?'Analyzing capture in one TShark pass…':'Reading TCP streams…');d=await api(BASE+(autoLoad?'/api/bootstrap?file=':'/api/streams?file=')+encodeURIComponent(file));if(request!==streamRequest)return;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;if(autoLoad&&d.flow){$('stream').value=String(d.flow.summary.id);installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · one TShark pass`)}else status(`${d.streams.length} TCP streams in ${file}`)}}catch(e){status(e.message,true)}}
 function flags(p){return [p.syn?'SYN':'',p.ack_flag?'ACK':'',p.fin?'FIN':'',p.rst?'RST':'',p.psh?'PSH':'',p.retrans?'RETRANS':'',p.dup_ack?'DUP ACK':'',p.sack?'SACK':''].filter(Boolean).join(' ')||'TCP'}
 function selectPacket(p){if(!p)return;stop();setTime(Math.max(timeStart,p.time_ms-(isLocal(p)?0:travel)));setSelection(p.frame);detail(p);}
 function detail(p){$('detail').textContent=`Frame ${p.frame} · ${p.time_ms.toFixed(3)} ms\n${p.src}:${p.sport} → ${p.dst}:${p.dport}\n${flags(p)} · payload ${p.length} B · frame ${p.frame_length} B\nSEQ ${p.seq} · ACK ${p.ack} · window ${p.window}${p.ack_rtt_ms?' · ACK RTT '+p.ack_rtt_ms.toFixed(2)+' ms':''}`;$('detail').style.whiteSpace='pre-line';loadPayload(p.frame)}
@@ -778,7 +848,7 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  plot('gRtt',[{x:rttOut.map(p=>p[0]),y:rttOut.map(p=>p[1]),name:'client \u2192 server',mode:'markers',marker:{color:'#93D500',size:5}},{x:rttIn.map(p=>p[0]),y:rttIn.map(p=>p[1]),name:'server \u2192 client',mode:'markers',marker:{color:'#d9abff',size:5}}],{xaxis:{title:{text:'ms'}},yaxis:{title:{text:'ms'}}});
  $('graphsHint').textContent=`${packets.length} records · ${acc.unique_payload_bytes.client+acc.unique_payload_bytes.server} unique payload bytes (retransmission overlap counted once)`;
 }
-for(const id of ['metricsCard','httpsCard','transactionsCard','integrityCard','triageCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
+for(const id of ['metricsCard','httpsCard','transactionsCard','rankingCard','recoveryCard','integrityCard','triageCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
 makeCollapsible('bounceCard',true);
 installGraphPromoteButtons();setGraphsVisible(false);restorePanelLayout();$('resetPanels').onclick=resetPanelLayout;
 $('prevStream').onclick=()=>stepStream(-1);$('nextStream').onclick=()=>stepStream(1);
@@ -821,18 +891,36 @@ function applyGraphRange(){if(!window.Plotly)return;for(const id of ['gWindow','
  let shapes=[];if(selection.from!=null&&selection.to!=null){shapes=[{type:'rect',x0:selection.from,x1:selection.to,y0:0,y1:1,yref:'paper',fillcolor:'rgba(147,213,0,0.16)',line:{width:0},layer:'below'}]}
  Plotly.relayout(el,{shapes});}}
 function hideSkipLabel(){let el=$('skipLabel');if(el)el.style.display='none'}
-async function loadPlayback(){playback=null;if(!flow||!flow.summary)return;const mode=$('pmode').value;const speed=speedValue(),built=flow.playback;if(built&&mode==='smart'&&Math.abs((built.analysis?.speed||0)-speed)<1e-6){playback=built}else try{const d=await api(BASE+'/api/flow?file='+encodeURIComponent($('file').value)+'&stream='+flow.summary.id+'&mode='+encodeURIComponent(mode)+'&speed='+speed);playback=d.playback||null}catch(e){playback=null}
- // Report what was compressed without changing any packet timing.
- // Re-render now that playback exists: this is what draws the gap lines. The
- // chart already drew its axis and arrows from build(), so the two renders are
- // deliberate rather than duplicated.
- renderBounce();
- const note=$('playbackNote');
- if(!playback){if(note)note.textContent='';return}
- const a=playback.analysis;const labels=playback.segments.filter(s=>s.kind==='compressed');
- if(!note)return;
- if(!labels.length){note.textContent=mode==='faithful'?'Faithful playback: captured timing preserved.':'No interval qualified for compression at this speed.';return}
- note.textContent=`${labels.length} interval(s) compressed, ${a.compressed_seconds.toFixed(1)} s of playback saved. ${a.limitation}`;}
+let playbackRequest=0,skipTimeout=null;
+async function loadPlayback(){
+ const request=++playbackRequest,current=flow;
+ playback=null;if(!current?.summary)return;
+ const mode=$('pmode').value,speed=speedValue(),built=current.playback;
+ let model;
+ try{
+  if(built&&mode==='smart'&&Math.abs((built.analysis?.speed||0)-speed)<1e-6)model=built;
+  else{
+   const query=new URLSearchParams({file:$('file').value,stream:current.summary.id,mode,speed});
+   model=(await api(BASE+'/api/flow?'+query)).playback;
+  }
+ }catch(e){if(request===playbackRequest&&current===flow)$('playbackNote').textContent=e.message;return}
+ if(request!==playbackRequest||current!==flow||!model)return;
+ // Reserve one flight at each edge so no departing or arriving packet disappears.
+ const margin=(effectiveRtt()||0)/2, gaps=[];
+ let saved=0;
+ for(const seg of model.segments){
+  if(seg.kind!=='compressed')continue;
+  const start_ms=seg.start_ms+margin,end_ms=seg.end_ms-margin;
+  const seconds=(end_ms-start_ms)*CLOCK_SCALE/(1000*speed);
+  if(seconds<(model.analysis.trigger_s||2))continue;
+  gaps.push({...seg,start_ms,end_ms});
+  saved+=seconds-0.8;
+ }
+ playback={...model,gaps};renderBounce();
+ $('playbackNote').textContent=gaps.length?
+  gaps.length+' skippable interval(s) · up to '+saved.toFixed(1)+' s of playback saved. '+model.analysis.limitation:
+  mode==='faithful'?'Faithful playback: captured timing preserved.':'No interval qualified for compression at this speed.';
+}
 function build(){stop();events=[];playback=null;const packets=flow.packets,rate=Number($('rate').value)||1000;captureSide=$('side').value==='auto'?flow.capture_side:$('side').value;const override=Number($('rttOverride').value),rtt=effectiveRtt(),trace=flow.facts||{},frameBytes=trace.typical_frame_bytes;if(userSetSpeed)updateSpeedLabel();else applyAutoSpeed(rtt);$('packetCount').textContent=packets.length;$('rtt').innerHTML=rtt?`${rtt.toFixed(1)} <small>ms</small>`:'—';
 // A single RTT hides the tail. When enough ACK samples survive validation,
 // show P95 beside the estimate: a 20 ms median with a 800 ms P95 is a
@@ -844,6 +932,7 @@ if(rttSpread&&!rttSpread.insufficient){
  $('rtt').innerHTML=(rtt?`${rtt.toFixed(1)} <small>ms</small>`:`${spread.median_ms.toFixed(1)} <small>ms</small>`)
   +`<small class="rttTail"> P95 ${spread.p95_ms.toFixed(1)}</small>`;
 }$('serialize').innerHTML=frameBytes?`${(frameBytes*8/(rate*1000)).toFixed(2)} <small>ms / ${frameBytes} B</small>`:'—';$('bdp').innerHTML=rtt?`${(rate*1000*rtt/8/1000).toFixed(1)} <small>kB</small>`:'—';$('meta').textContent=`Effective capture side: ${captureSide}${flow.capture_side!==captureSide?' (handshake said: '+flow.capture_side+')':''}${flow.handshake_legs_ms?' ['+flow.handshake_legs_ms.join(' / ')+' ms]':''}. RTT source: ${override>0?'manual override':flow.rtt_source}. ${flow.note}`;
+ showRecovery(flow.retransmissions);
  showTriage(flow.triage,rtt,rate);
  showPattern(flow.pattern);showHttps(flow.https);showTransactions(flow.transactions);showIntegrity(flow.integrity);showDiagnostics(flow.diagnosis,flow.exchange_fingerprints);showSlicing(flow.slicing);renderGraphs();showPosition(flow.position);showPhases(flow.phases);showSymptoms(flow.symptoms);showFingerprint(flow.fingerprint);loadPlayback();
  const facts=[trace.mss?.length?'Advertised MSS: '+trace.mss.join(' / ')+' B':'MSS unavailable',trace.large_capture_records?`${trace.large_capture_records} large capture records (GRO/LRO or jumbo)`:'',trace.first_flight_packets?`First data flight: ${trace.first_flight_packets} captured records / ${trace.first_flight_bytes.toLocaleString()} B`:'',`${trace.retransmissions||0} retransmissions · ${trace.sack_packets||0} SACK records · ${trace.psh_packets||0} PSH records`];$('facts').textContent=facts.filter(Boolean).join('  •  ');$('packetCount').previousElementSibling.textContent='Captured TCP records';
@@ -863,13 +952,34 @@ if(rttSpread&&!rttSpread.insufficient){
  $('rows').replaceChildren();rowIndex.clear();for(const p of packets.slice(0,5000)){let tr=document.createElement('tr');tr.dataset.timeMs=String(p.time_ms);for(const value of [p.frame,p.time_ms.toFixed(3)+' ms',p.direction==='out'?'Client →':'← Server',flags(p),p.seq,p.ack,p.length,p.window]){let td=document.createElement('td');td.textContent=value;tr.append(td)}tr.onclick=()=>selectPacket(p);rowIndex.set(p.frame,tr);$('rows').append(tr)}highlightPacketRow();if(packets.length>5000)status('Showing first 5,000 rows; all packets animate.');$('play').disabled=false;$('step').disabled=false;setTime(timeStart)}
 function isLocal(p){return (captureSide==='client'&&p.direction==='out')||(captureSide==='server'&&p.direction==='in')}
 function setTime(t){clock=Math.max(timeStart,Math.min(duration,Number(t)));$('scrub').value=clock;$('clock').textContent=clock.toFixed(1)+' ms';let visible=0;for(const e of events){let age=clock-e.start,active=age>=0&&age<=travel;e.dot.style.display=active?'':'none';if(e.label)e.label.style.display=active?'':'none';if(!active)continue;visible++;let progress=Math.min(1,age/travel),x=e.outward?progress*1000:(1-progress)*1000,y=e.outward?95:255;if(e.payload){e.dot.setAttribute('x',x-e.width/2);e.dot.setAttribute('y',y-8)}else{e.dot.setAttribute('cx',x);e.dot.setAttribute('cy',y)}if(e.label){e.label.setAttribute('x',Math.max(48,Math.min(952,x)));e.label.setAttribute('y',y)}}if(window.lossMarker)window.lossMarker.x.style.display=clock>=window.lossMarker.from&&clock<=window.lossMarker.to?'':'none';$('phase').textContent=`${visible} captured record${visible===1?'':'s'} traveling · ${clock.toFixed(1)} ms relative to first captured record`}
-function stop(){if(timer){clearInterval(timer);timer=null}skipping=false;$('play').textContent='▶ Play'}
-function nextCompressedAfter(t){if(!playback)return null;return playback.segments.filter(s=>s.kind==='compressed'&&s.start_ms>t).sort((a,b)=>a.start_ms-b.start_ms)[0]||null}
-$('play').onclick=()=>{if(timer){stop();return}if(clock>=duration)setTime(timeStart);$('play').textContent='❚❚ Pause';let last=performance.now();timer=setInterval(()=>{let now=performance.now(),delta=(now-last)*speedValue()/CLOCK_SCALE;last=now;let next=clock+delta;
- // Smart/fast modes: when the clock would cross into a compressed interval,
- // finish the current animation, show the label, then resume after it.
- if(!skipping){const gap=nextCompressedAfter(clock);if(gap&&!expandedGaps[gap.start_ms]&&next>=gap.start_ms){setTime(gap.start_ms);skipping=true;showSkipLabel(gap);setTimeout(()=>{if(!timer)return;skipping=false;setTime(gap.end_ms);hideSkipLabel()},800);return}}
- setTime(next);const limit=(selection.to!=null&&selection.from!=null)?selection.to:duration;if(clock>=limit)stop()},30)};
+function stop(){
+ if(timer){clearInterval(timer);timer=null}
+ clearTimeout(skipTimeout);skipping=false;hideSkipLabel();$('play').textContent='▶ Play';
+}
+function nextCompressedAfter(t){
+ const gaps=playback?.gaps;if(!gaps)return null;
+ let lo=0,hi=gaps.length;
+ while(lo<hi){const mid=(lo+hi)>>>1;if(gaps[mid].start_ms<t)lo=mid+1;else hi=mid}
+ return gaps[lo]||null;
+}
+$('play').onclick=()=>{
+ if(timer){stop();return}
+ if(clock>=duration)setTime(timeStart);
+ $('play').textContent='❚❚ Pause';let last=performance.now();
+ timer=setInterval(()=>{
+  if(skipping)return;
+  const now=performance.now(),next=clock+(now-last)*speedValue()/CLOCK_SCALE;last=now;
+  const limit=selection.to!=null&&selection.from!=null?selection.to:duration;
+  const gap=nextCompressedAfter(clock);
+  if(gap&&gap.end_ms<=limit&&!expandedGaps[gap.start_ms]&&next>=gap.start_ms){
+   setTime(gap.start_ms);skipping=true;showSkipLabel(gap);
+   skipTimeout=setTimeout(()=>{
+    skipping=false;setTime(gap.end_ms);hideSkipLabel();last=performance.now();
+   },800);return
+  }
+  setTime(Math.min(limit,next));if(clock>=limit)stop();
+ },30)
+};
 $('step').onclick=()=>{stop();let next=events.filter(e=>e.start>clock+0.0001).sort((a,b)=>a.start-b.start)[0];setTime(next?next.start:duration);if(next)detail(next.p)};
 $('scrub').oninput=e=>{stop();setTime(e.target.value)};$('pmode').onchange=loadPlayback;$('speed').oninput=()=>{userSetSpeed=true;updateSpeedLabel()};$('speed').onchange=loadPlayback;$('speedReset').onclick=()=>{userSetSpeed=false;applyAutoSpeed(effectiveRtt());loadPlayback()};updateSpeedLabel();async function loadSelectedFlow(){resetComparison();resetHttpObjects();updateStreamNav();const request=++streamRequest;let file=$('file').value,stream=$('stream').value;if(!file||stream==='')return;stop();try{status('Analyzing flow and payload in one TShark pass…');const d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent(stream)}${indexedFile===file?'&include_streams=0':''}`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown'&&(Number($('rttOverride').value)>0||flow.rtt_ms))status(`Loaded stream ${stream}: ${flow.packets.length} packets · ${d.indexed?'indexed extraction':'one TShark pass'}`)}catch(e){status(e.message,true)}}
 $('fullConversation').onclick=()=>{clearSelection();$('rangeNote').textContent='Full conversation';};$('refresh').onclick=()=>refresh(true);$('file').onchange=()=>streams(true);$('stream').onchange=()=>{updateStreamNav();loadSelectedFlow()};$('load').onclick=loadSelectedFlow;for(const id of ['rate','pshToggle','eventsToggle','side','rttOverride'])$(id).onchange=()=>{if(flow)build()};refresh(true);

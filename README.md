@@ -84,6 +84,45 @@ acknowledgment. Stale ACKs cannot reopen data and SACK does not remove bytes.
 The TCP accounting panel unwraps sequence numbers relative to the observed
 send frontier. Gaps of half the sequence space or more are ambiguous.
 
+## Capture priorities and retransmission forensics
+
+Capture priorities shows up to ten streams with nonzero scores. Select a
+stream number to inspect it. Totals are review priorities, not loss estimates.
+Ties use the lowest stream ID. The indexer counts header observations during
+the normal scan. The fallback reader uses the same rules on decoded records.
+
+| Observation | Points | Maximum |
+| --- | ---: | ---: |
+| Initiating SYN without a visible SYN-ACK or data | 5 | 5 |
+| Additional initiating SYN | 3 | 9 |
+| Additional SYN-ACK | 2 | 6 |
+| Zero-window ACK excluding SYN | 4 | 12 |
+| Payload beginning below that sender's highest observed end sequence | 2 | 10 |
+| Any RST | 2 | 2 |
+
+Sequence comparisons use modular 32-bit arithmetic. Reordering, duplicate
+capture records, limited visibility and midstream starts can affect ranking.
+A reset can be normal. The index schema changed to version 5. Existing
+captures build a new index on first use. Previous cache directories remain.
+
+The retransmission panel groups identical repeated payload ranges by sender
+and whether a covering cumulative ACK was already observed. It shows the
+longest 100 groups and links to the original with the largest observed
+overlap, up to eight repeats, nearby reverse ACK evidence and the first
+covering ACK. Partial overlap can include new data. A possible timeout uses
+TShark's RTO field when available. Neither that field nor a long delay proves
+the sender's timer fired. Duplicate ACKs and SACKs between original and retry
+are context, not proof of causation.
+
+Original-to-ACK time includes transit and normal acknowledgment delay.
+Missing originals, earlier ACKs and missing ACKs leave that field blank.
+Intervals can overlap, so adding them would overstate elapsed recovery time.
+
+Smart and Fast evaluate the two-second skip threshold using the 30× teaching
+clock and the selected multiplier. The player reserves one estimated flight
+at both edges and skips only if the remaining gap still meets the threshold.
+Faithful mode never skips. Select a gap on the bounce chart to expand it.
+
 ## TCP time and throughput
 
 Select a stream and click **Inspect longest** in a time category to select

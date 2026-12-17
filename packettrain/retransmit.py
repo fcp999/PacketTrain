@@ -17,9 +17,10 @@ Sequence space is handled relative to each direction's initial sequence number,
 so 32-bit wraparound does not corrupt the comparisons.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 
-from .accounting_tcp import SEQ_SPACE, initial_sequence, relative
+from .accounting_tcp import SEQ_SPACE, initial_sequence, _payload_events
 
 # Fewer repeated segments than this and the "analysis" is describing noise.
 MIN_MEANINGFUL_RETRANS = 1
@@ -41,12 +42,13 @@ def _segments(packets, from_client):
     origins = [p["ts"] for p in packets if p.get("ts") is not None]
     origin = min(origins) if origins else None
     segments = []
-    for p in packets:
-        start = relative(p["seq"], base)
+    for p, start, end in _payload_events(packets, "out" if from_client else "in", base):
+        if start is None:
+            continue
         ts = p.get("ts")
         segments.append({
             "frame": p["frame"],
-            "time_ms": (round((ts - origin) * 1000.0, 3)
+            "time_ms": p.get("time_ms") if p.get("time_ms") is not None else (round((ts - origin) * 1000.0, 3)
                         if ts is not None and origin is not None else None),
             "start": start,
             "end": start + p["length"],
@@ -107,16 +109,20 @@ def _first_transmissions(segments):
     new data, and the label cannot say how much.
     """
     covered = []
-    prior_segments = []
+    pages = defaultdict(list)
     firsts = []
     repeats = []
     for segment in segments:
         duplicate_bytes = _covered_bytes(covered, segment["start"], segment["end"])
-        overlapping = [prior for prior in prior_segments if _overlap(segment, prior)]
+        # Index only segments that introduced bytes. A burst of retries
+        # must not cause a fresh scan of the entire conversation.
+        keys = range(segment["start"] // 4096, (segment["end"] - 1) // 4096 + 1)
         # A dissector-labelled retransmission with no captured original is
         # important evidence of a capture gap. It must not silently become a
         # first transmission merely because the earlier bytes are absent.
         if duplicate_bytes or segment["repeat"]:
+            overlapping = (prior for key in keys for prior in pages[key]
+                           if _overlap(segment, prior))
             original = max(overlapping, key=lambda prior: _overlap(segment, prior),
                            default=None)
             repeats.append({**segment,
@@ -127,11 +133,13 @@ def _first_transmissions(segments):
         else:
             firsts.append({**segment, "repeat_bytes": 0, "new_bytes": segment["length"]})
         covered = _merge_range(covered, segment["start"], segment["end"])
-        prior_segments.append(segment)
+        if duplicate_bytes < segment["length"]:
+            for key in keys:
+                pages[key].append(segment)
     return firsts, repeats
 
 
-def _classify(repeat, ordered):
+def _classify(repeat, duplicate_acks):
     """Classify only as specifically as the capture evidence permits."""
     if repeat["spurious_retransmission"]:
         return "spurious_retransmission", (
@@ -145,7 +153,6 @@ def _classify(repeat, ordered):
 
     gap_ms = (repeat["time_ms"] - repeat["original_time_ms"]) if (
         repeat["time_ms"] is not None and repeat["original_time_ms"] is not None) else None
-    duplicate_acks = sum(1 for packet in ordered if packet.get("dup_ack"))
     if repeat["fast_retransmission"]:
         return "retransmission", "TShark marked a fast retransmission"
     if repeat["retransmission"] or repeat["repeat"]:
@@ -190,12 +197,14 @@ def retransmission_analysis(group):
         "duplicate_sequence", "capture_gap", "sequence_gap")}
     captured_frames = []
     capture_gap_sides = []
+    duplicate_acks = sum(1 for packet in group if packet.get("dup_ack"))
+    events = []
     for direction, segments in by_direction.items():
         firsts, repeats = _first_transmissions(segments)
         sent_bytes = sum(s["new_bytes"] for s in [*firsts, *repeats])
         repeated_bytes = sum(r["repeat_bytes"] for r in repeats)
         for repeat in repeats:
-            verdict, reason = _classify(repeat, group)
+            verdict, reason = _classify(repeat, duplicate_acks)
             verdicts[verdict] += 1
             if verdict == "capture_gap":
                 capture_gap_sides.append(direction)
@@ -210,6 +219,8 @@ def retransmission_analysis(group):
                     "repeat_bytes": repeat["repeat_bytes"],
                     "new_bytes": repeat["new_bytes"],
                 })
+        if repeats:
+            events.extend(_recovery_events(group, payload[direction], direction, repeats))
         # Out-of-order and gap indicators often occur on first-seen sequence
         # ranges rather than repeats. Preserve them as sequence-analysis events
         # without inflating retransmission byte counts.
@@ -268,6 +279,8 @@ def retransmission_analysis(group):
         "repeated_percent": (round(100.0 * repeated_total / (unique_total + repeated_total), 2)
                              if unique_total + repeated_total else 0.0),
         "repeats": captured_frames,
+        "recovery_count": len(events),
+        "recovery": sorted(events, key=lambda e: (-(e["elapsed_ms"] or 0), e["first_frame"]))[:100],
         "visibility": visibility,
         "capture_artifact": artifact,
         "meaningful": ((client_repeats + server_repeats) >= MIN_MEANINGFUL_RETRANS
@@ -277,3 +290,69 @@ def retransmission_analysis(group):
             "loss, reordering or the capture point is stated per repeat only when "
             "explicit evidence supports it; otherwise the result remains ambiguous."),
     }
+
+
+def _recovery_events(group, data, direction, repeats):
+    """Group identical retry ranges until cumulative ACK, with capture evidence."""
+    side = "out" if direction == "client" else "in"
+    base = initial_sequence(data, side == "out")
+    records = {p["frame"]: p for p in group}
+    acks, frames = [], []
+    evidence = {key: [] for key in ("dup_ack", "sack", "dsack")}
+    for p, start, value in _payload_events(group, side, base):
+        if start is not None or p.get("rst"):
+            continue
+        if not acks or value > acks[-1]:
+            acks.append(value)
+            frames.append(p["frame"])
+        for key, seen in evidence.items():
+            if p.get(key):
+                seen.append(p["frame"])
+
+    def elapsed(left, right):
+        if left is None or right is None:
+            return None
+        a, b = records[left], records[right]
+        for field, factor in (("time_ms", 1), ("ts", 1000)):
+            if a.get(field) is not None and b.get(field) is not None:
+                delta = (b[field] - a[field]) * factor
+                return round(delta, 3) if delta >= 0 else None
+        return None
+
+    groups = {}
+    for repeat in repeats:
+        idx = bisect_left(acks, repeat["end"])
+        ack = frames[idx] if idx < len(frames) else None
+        frame = repeat["frame"]
+        original = repeat["original_frame"]
+        preacked = ack is not None and ack < frame
+        key = (repeat["start"], repeat["end"], preacked)
+        if key not in groups:
+            event = {"direction": direction, "seq": repeat["seq"], "length": repeat["length"],
+                     "original_frame": original, "first_frame": frame, "ack_frame": ack,
+                     "status": "already acknowledged" if preacked else
+                               "ACK observed" if ack is not None else "ACK unseen",
+                     "attempts": 0, "retry_frames": [], "signals": [],
+                     "before_retry_ms": elapsed(original, frame),
+                     "after_retry_ms": None if preacked else elapsed(frame, ack),
+                     "elapsed_ms": None if preacked else elapsed(original, ack),
+                     "context": {}}
+            if original is not None:
+                for name, seen in evidence.items():
+                    lo = bisect_right(seen, original)
+                    hi = bisect_left(seen, frame)
+                    if hi > lo:
+                        event["context"][name] = {"count": hi-lo, "frame": seen[lo]}
+            groups[key] = event
+        event = groups[key]
+        event["attempts"] += 1
+        if len(event["retry_frames"]) < 8:
+            event["retry_frames"].append(frame)
+        signal = ("Spurious" if repeat["spurious_retransmission"] else
+                  "Fast retransmit" if repeat["fast_retransmission"] else
+                  "Possible timeout" if records[frame].get("rto_s") else
+                  repeat["verdict"].replace("_", " ").capitalize())
+        if signal not in event["signals"]:
+            event["signals"].append(signal)
+        event["last_frame"] = frame
+    return groups.values()

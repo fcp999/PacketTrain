@@ -16,7 +16,7 @@ from pathlib import Path
 INDEX_DIR = Path(os.environ.get("PACKETTRAIN_INDEX_DIR", "/cache")).resolve()
 INDEX_BINARY = Path(os.environ.get("PACKETTRAIN_INDEX_BINARY", "/usr/local/bin/packettrain-index"))
 INDEX_TIMEOUT = int(os.environ.get("PACKETTRAIN_INDEX_TIMEOUT", "900"))
-INDEX_SCHEMA_VERSION = "4"
+INDEX_SCHEMA_VERSION = "5"
 REF_SIZE = 32
 NO_REF = (1 << 64) - 1
 _PROGRESS = re.compile(r"indexed frame=(\d+) flows=(\d+) elapsed=([0-9.]+)s")
@@ -284,3 +284,11 @@ def activity_rows(path):
     return [{"id":i,"client":a if left else b,"server":b if left else a,
              "first_ts":start/1e9,"last_ts":end/1e9,"bytes":size,"packets":count}
             for i,a,b,start,end,size,left,count in rows]
+
+
+def ranking_counts(path):
+    # Read counters only. No reference chains or TShark calls per flow.
+    with _connect(path) as connection:
+        return {row[0]: row[1:] for row in connection.execute(
+            "SELECT id, zero_window_events, rst_seen, behind_frontier, "
+            "syn_attempts, synack_count FROM flows")}

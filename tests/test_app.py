@@ -1023,7 +1023,7 @@ def test_short_gap_is_not_compressed():
     idle = packettrain.idle
     lines = [
         row(1, 0.0, 1, 100, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
-        row(2, 0.5, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
+        row(2, 0.05, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
     result = idle.analyze_gaps(packets, mode="smart")
@@ -1118,9 +1118,9 @@ def test_idle_uses_speed_for_the_trigger():
         row(2, 3.0, 1, 600, 500, {"tcp.flags.ack": "1", "tcp.window_size_value": "64240"}),
     ]
     packets = _stream_at(packettrain.parse_rows(lines))
-    # 3 s captured at 20x playback = 0.15 s, below the 2 s trigger.
-    assert idle.analyze_gaps(packets, mode="smart", speed=20)["compressed_count"] == 0
-    # At 0.5x it is 6 s of playback, above the trigger.
+    # 3 s captured at 200x on the teaching clock = 0.45 s, below the 2 s trigger.
+    assert idle.analyze_gaps(packets, mode="smart", speed=200)["compressed_count"] == 0
+    # At 0.5x it is 180 s of playback, above the trigger.
     assert idle.analyze_gaps(packets, mode="smart", speed=0.5)["compressed_count"] == 1
 
 

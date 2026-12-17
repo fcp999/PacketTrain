@@ -18,6 +18,7 @@ import math
 # spans the same range; deriving both from here keeps them from drifting.
 SPEED_MIN = 0.0001
 SPEED_MAX = 10000.0
+CLOCK_SCALE = 30
 
 
 def auto_speed(rtt_ms):
@@ -25,7 +26,7 @@ def auto_speed(rtt_ms):
     if not rtt_ms or rtt_ms <= 0:
         return 1.0
     # One capture ms lasts 30 wall ms at 1x.
-    speed = min(SPEED_MAX, max(SPEED_MIN, (rtt_ms / 2) * 30 / 2000))
+    speed = min(SPEED_MAX, max(SPEED_MIN, (rtt_ms / 2) * CLOCK_SCALE / 2000))
     return 10 ** round(math.log10(speed), 3)
 
 
@@ -50,44 +51,35 @@ TRANSPORT_WAIT_REASONS = {
 }
 
 
-def _outstanding_within(series, start_ms, end_ms):
-    """Whether payload was unacknowledged at any point from start to end.
+def _boundary_flags(ordered):
+    """Positive gaps are adjacent distinct timestamps. Include all tied frames."""
+    from .accounting_tcp import outstanding_bytes
+    flags = {}
+    for p in ordered:
+        t = p["time_ms"]
+        mask = flags.get(t, 0)
+        if p.get("window_present") and p.get("window") == 0:
+            mask |= 1
+        if p.get("retrans"):
+            mask |= 2
+        if p.get("syn"):
+            mask |= 8 if p.get("ack_flag") else 4
+        flags[t] = mask
+    for point in outstanding_bytes(ordered)["series"]:
+        if point["outstanding"]:
+            flags[point["time_ms"]] |= 16
+    return flags
 
-    Takes a prebuilt outstanding series: rebuilding it per gap made the whole
-    analysis quadratic and pinned a CPU core per request. Asking only about the
-    instant before the gap would also miss an outstanding reading that falls
-    inside the gap, which is exactly when a wait is hiding.
-    """
-    return any(pt["time_ms"] is not None
-               and start_ms <= pt["time_ms"] <= end_ms
-               and pt["outstanding"] > 0
-               for pt in series)
 
-
-def _gap_reason(packets, before, after, outstanding_series):
-    """Classify the quiet interval between two packets.
-
-    Returns (compressible, reason_key). Compression is allowed only for
-    `idle`; every transport-wait key is preserved.
-    """
-    # A retransmission or zero window in or immediately before the gap means the
-    # stream was doing transport work, not sitting idle.
-    window = [p for p in packets
-              if before["time_ms"] <= p["time_ms"] <= after["time_ms"]]
-    preceding = window or [before]
-
-    if any(p.get("window_present") and p.get("window") == 0 for p in preceding):
+def _gap_reason(mask):
+    if mask & 1:
         return False, "zero_window"
-    if any(p.get("retrans") for p in preceding):
+    if mask & 2:
         return False, "retransmission"
-    if any(p.get("syn") and not p.get("ack_flag") for p in preceding) and \
-            not any(p.get("syn") and p.get("ack_flag") for p in preceding):
+    if mask & 4 and not mask & 8:
         return False, "handshake_retry"
-    if _outstanding_within(outstanding_series, before["time_ms"], after["time_ms"]):
+    if mask & 16:
         return False, "unresolved_outstanding"
-
-    # Nothing in the packet stream explains the gap. That is not the same as
-    # proving it was idle, so say so and let the caller decide by mode.
     return True, "idle"
 
 
@@ -95,30 +87,22 @@ def analyze_gaps(packets, mode="smart", speed=1.0, trigger_s=PLAYBACK_TRIGGER_S)
     """Find gaps in a stream and decide how to replay each one.
 
     `speed` is the playback multiplier, so the wall-clock cost of a gap is its
-    captured duration divided by the speed.
+    captured duration times the teaching clock scale divided by speed.
     """
     ordered = sorted(packets, key=lambda p: p["time_ms"])
     if len(ordered) < 2:
         return {"mode": mode, "mode_version": MODES["version"], "gaps": [],
-                "compressed_seconds": 0.0,
+                "compressed_seconds": 0.0, "compressed_count": 0, "speed": speed,
                 "limitation": None}
 
-    # Built once for the whole stream. Rebuilding it inside the gap loop was
-    # quadratic in packet count and dominated the request. Faithful mode never
-    # classifies a gap, so it does not pay for this at all.
-    if mode == "faithful":
-        outstanding_series = []
-    else:
-        from .accounting_tcp import outstanding_bytes
-        outstanding_series = outstanding_bytes(ordered)["series"]
-
+    flags = _boundary_flags(ordered) if mode != "faithful" else {}
     gaps = []
     compressed = 0.0
     for before, after in zip(ordered, ordered[1:]):
         captured_s = (after["time_ms"] - before["time_ms"]) / 1000.0
         if captured_s <= 0:
             continue
-        playback_s = captured_s / max(speed, 0.001)
+        playback_s = captured_s * CLOCK_SCALE / max(speed, SPEED_MIN)
 
         if mode == "faithful":
             gaps.append({"start_ms": before["time_ms"], "end_ms": after["time_ms"],
@@ -131,16 +115,18 @@ def analyze_gaps(packets, mode="smart", speed=1.0, trigger_s=PLAYBACK_TRIGGER_S)
         # Both smart and fast preserve transport waits. Fast may compress a
         # wait, but only with an explicit label, so it is still reported here
         # rather than silently dropped.
-        compressible, reason = _gap_reason(ordered, before, after, outstanding_series)
+        compressible, reason = _gap_reason(
+            flags[before["time_ms"]] | flags[after["time_ms"]])
         too_short = playback_s < trigger_s
 
+        duration = f"{captured_s:.1f} s" if captured_s >= 0.1 else f"{captured_s*1000:g} ms"
         if compressible and not too_short:
             compressed += captured_s
-            label = f"Idle interval compressed \u00b7 {captured_s:.1f} s"
+            label = f"Idle interval compressed \u00b7 {duration}"
         elif not compressible and mode == "fast" and not too_short:
             # Fast review may compress a transport wait, with the wait named.
             compressed += captured_s
-            label = (f"Transport wait compressed \u00b7 {captured_s:.1f} s "
+            label = (f"Transport wait compressed \u00b7 {duration} "
                      f"({TRANSPORT_WAIT_REASONS.get(reason, reason)})")
         else:
             label = None
