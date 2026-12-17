@@ -615,8 +615,8 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
    }
    // Render the two crucial independent lines, then the vertical data
    // sequence-range sticks. Window values only appear when scaling is known.
-   makeTrace(ack.map(p=>p[0]),ack.map(p=>p[1]),'Cumulative ACK','#65d88a',axisX,axisY,'lines',
-     {line:{color:'#65d88a',width:2,shape:'hv'},customdata:ackFrames,
+   makeTrace(ack.map(p=>p[0]),ack.map(p=>p[1]),'Cumulative ACK','#278754',axisX,axisY,'lines',
+     {line:{color:'#278754',width:2,shape:'hv'},customdata:ackFrames,
       hovertemplate:'ACK %{y:,.0f}<br>%{x:.3f} ms<br>frame %{customdata}<extra></extra>'});
    makeTrace(limit.map(p=>p[0]),limit.map(p=>p[1]),'ACK+WIN','#ffd08f',axisX,axisY,'lines',
      {name:'ACK+WIN',line:{color:'#ffd08f',width:2,shape:'hv'},customdata:limitFrames,
