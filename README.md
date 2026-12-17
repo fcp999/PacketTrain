@@ -130,8 +130,10 @@ when the binary has not been built.
 
 `MAX_PACKETS` now applies to the selected flow on this indexed path rather than
 to the whole capture. A single connection over that limit is rejected before
-TShark starts. PCAPNG and non-Ethernet captures continue to use the existing
-TShark fallback while their indexed support is developed. The named
+TShark starts. Classic PCAP and PCAPNG captures (multiple interfaces/sections, EPB/SPB/PB
+records, per-interface timestamp resolution) use the same index. Non-Ethernet
+link types are skipped because TCP parsing requires Ethernet framing; those
+captures still use the existing TShark fallback. The named
 `packettrain-cache` volume can be removed to invalidate all indexes.
 
 ## HTTP file recovery

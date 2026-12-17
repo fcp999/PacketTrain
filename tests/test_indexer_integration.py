@@ -87,3 +87,30 @@ def test_activity_rows_cover_every_flow(indexed):
     assert all(row["last_ts"] >= row["first_ts"] for row in rows)
     # JSON round-trip proves the payload the API would serialize.
     json.dumps(rows)
+
+
+def test_pcapng_indexes_and_extracts_same_flows(indexed, tmp_path):
+    source = tmp_path / "tcp_edge_cases.pcapng"
+    subprocess.run(
+        ["tshark", "-n", "-r", str(FIXTURE), "-w", str(source), "-F", "pcapng"],
+        capture_output=True, text=True, check=True,
+    )
+    state = indexing.request_index(source)
+    assert state["state"] in {"indexing", "ready"}
+    for _ in range(300):
+        if indexing.is_ready(source):
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("pcapng index did not become ready")
+    summaries = indexing.stream_summaries(source)
+    assert [item["id"] for item in summaries] == [0, 1, 2, 3, 4, 5]
+    assert indexing.original_frames(source, 3) == [24, 25, 26, 27, 28, 29, 30]
+    with indexing.extracted_flow(source, 3) as extracted:
+        out = subprocess.run(
+            ["tshark", "-n", "-r", str(extracted), "-T", "fields", "-e", "tcp.srcport"],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+    assert set(out) == {"41004", "443"}
+    assert len(out) == 7
+

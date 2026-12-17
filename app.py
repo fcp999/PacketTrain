@@ -66,7 +66,7 @@ def topology_data():
     if not re.fullmatch(r"\d{1,3}", raw) or not 1 <= int(raw) <= 500:
         abort(400, "Invalid topology limit")
     if not indexing.supported(path):
-        abort(422, "Topology currently requires an indexed Ethernet .pcap")
+        abort(422, "Topology requires an indexed Ethernet .pcap or .pcapng")
     state = indexing.request_index(path)
     if state["state"] != "ready":
         return jsonify(state), (202 if state["state"] == "indexing" else 422)

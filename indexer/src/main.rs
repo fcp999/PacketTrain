@@ -30,6 +30,77 @@ fn u32_at(data: &[u8], off: usize, e: Endian) -> Result<u32> {
     })
 }
 
+fn u16_at(data: &[u8], off: usize, e: Endian) -> Result<u16> {
+    let b: [u8; 2] = data
+        .get(off..off + 2)
+        .context("truncated u16")?
+        .try_into()?;
+    Ok(match e {
+        Endian::Little => u16::from_le_bytes(b),
+        Endian::Big => u16::from_be_bytes(b),
+    })
+}
+
+fn u64_at(data: &[u8], off: usize, e: Endian) -> Result<u64> {
+    let b: [u8; 8] = data
+        .get(off..off + 8)
+        .context("truncated u64")?
+        .try_into()?;
+    Ok(match e {
+        Endian::Little => u64::from_le_bytes(b),
+        Endian::Big => u64::from_be_bytes(b),
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TsResolution {
+    binary: bool,
+    exponent: u8,
+    offset_sec: i64,
+}
+
+impl Default for TsResolution {
+    fn default() -> Self {
+        Self {
+            binary: false,
+            exponent: 6,
+            offset_sec: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct InterfaceInfo {
+    linktype: u16,
+    snaplen: u32,
+    ts: TsResolution,
+}
+
+fn pow10(n: u32) -> u128 {
+    let mut value = 1u128;
+    for _ in 0..n {
+        value = value.saturating_mul(10);
+    }
+    value
+}
+
+fn ts_to_ns(units: u64, ts: &TsResolution) -> i64 {
+    let ns: u128 = if ts.binary {
+        let shift = (ts.exponent as u32).min(127);
+        ((units as u128).saturating_mul(1_000_000_000u128)) >> shift
+    } else {
+        let exp = ts.exponent as u32;
+        if exp <= 9 {
+            (units as u128).saturating_mul(pow10(9 - exp))
+        } else {
+            (units as u128) / pow10(exp - 9)
+        }
+    };
+    let offset = (ts.offset_sec as i128).saturating_mul(1_000_000_000);
+    let total = (ns as i128).saturating_add(offset);
+    total.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct Endpoint {
     addr: [u8; 16],
@@ -279,6 +350,7 @@ fn write_ref(
     frame: u32,
     previous: u64,
     flow_id: u32,
+    meta: u32,
 ) -> Result<()> {
     let mut b = [0u8; REF_SIZE];
     b[0..8].copy_from_slice(&source_offset.to_le_bytes());
@@ -286,67 +358,53 @@ fn write_ref(
     b[12..16].copy_from_slice(&frame.to_le_bytes());
     b[16..24].copy_from_slice(&previous.to_le_bytes());
     b[24..28].copy_from_slice(&flow_id.to_le_bytes());
+    b[28..32].copy_from_slice(&meta.to_le_bytes());
     w.write_all(&b)?;
     Ok(())
 }
 
-fn scan(source: &Path, out: &Path) -> Result<()> {
-    fs::create_dir_all(out)?;
-    let ready = out.join("READY");
-    if ready.exists() {
-        fs::remove_file(&ready)?;
-    }
-    let started = Instant::now();
-    let file = File::open(source)?;
-    let map = unsafe { Mmap::map(&file)? };
-    if map.len() < 24 {
-        bail!("capture is shorter than a PCAP header");
-    }
-    let (endian, nanos) = match &map[0..4] {
-        [0xd4, 0xc3, 0xb2, 0xa1] => (Endian::Little, false),
-        [0xa1, 0xb2, 0xc3, 0xd4] => (Endian::Big, false),
-        [0x4d, 0x3c, 0xb2, 0xa1] => (Endian::Little, true),
-        [0xa1, 0xb2, 0x3c, 0x4d] => (Endian::Big, true),
-        _ => bail!("only classic PCAP is supported in this stage"),
-    };
-    let linktype = u32_at(&map, 20, endian)?;
-    if linktype != 1 {
-        bail!("stage A supports Ethernet PCAP only (linktype {linktype})");
-    }
-    let refs_tmp = out.join("refs.bin.tmp");
-    let mut refs = BufWriter::with_capacity(4 << 20, File::create(&refs_tmp)?);
-    let mut flows: Vec<Flow> = Vec::new();
-    let mut active: HashMap<FlowKey, usize> = HashMap::new();
-    let mut generations: HashMap<FlowKey, u32> = HashMap::new();
-    let mut fragments: HashMap<FragmentKey, usize> = HashMap::new();
-    let mut pos = 24usize;
-    let mut frame = 0u32;
-    let mut ref_count = 0u64;
-    let mut tcp_packets = 0u64;
-    while pos + 16 <= map.len() {
-        let rec = pos;
-        let sec = u32_at(&map, pos, endian)?;
-        let frac = u32_at(&map, pos + 4, endian)?;
-        let incl = u32_at(&map, pos + 8, endian)? as usize;
-        pos += 16;
-        if incl > map.len() - pos {
-            bail!("truncated packet record at frame {}", frame + 1);
+struct StreamIndex {
+    flows: Vec<Flow>,
+    active: HashMap<FlowKey, usize>,
+    generations: HashMap<FlowKey, u32>,
+    fragments: HashMap<FragmentKey, usize>,
+    refs: BufWriter<File>,
+    ref_count: u64,
+    tcp_packets: u64,
+    started: Instant,
+}
+
+impl StreamIndex {
+    fn new(refs: BufWriter<File>, started: Instant) -> Self {
+        Self {
+            flows: Vec::new(),
+            active: HashMap::new(),
+            generations: HashMap::new(),
+            fragments: HashMap::new(),
+            refs,
+            ref_count: 0,
+            tcp_packets: 0,
+            started,
         }
-        frame = frame
-            .checked_add(1)
-            .context("capture exceeds u32 frame numbers")?;
-        let packet = &map[pos..pos + incl];
-        pos += incl;
-        let Some(parsed) = parse_tcp(packet, linktype) else {
-            continue;
-        };
-        tcp_packets += 1;
+    }
+
+    fn observe(
+        &mut self,
+        parsed: ParsedPacket,
+        frame: u32,
+        ts_ns: i64,
+        rec_offset: u64,
+        rec_len: u32,
+        rec_meta: u32,
+        captured_len: usize,
+    ) -> Result<()> {
+        self.tcp_packets += 1;
         let flow_index = if parsed.non_initial_fragment {
             let Some(fk) = parsed.fragment else {
-                continue;
+                return Ok(());
             };
-            let Some(i) = fragments.get(&fk).copied() else {
-                continue;
+            let Some(i) = self.fragments.get(&fk).copied() else {
+                return Ok(());
             };
             i
         } else {
@@ -362,12 +420,12 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             // and before teardown, so it does not qualify.
             let syn_set = parsed.flags & 0x02 != 0;
             let ack_set = parsed.flags & 0x10 != 0;
-            let reopening_syn = syn_set && !ack_set && active.get(&key).is_some_and(|i| {
-                let flow = &flows[*i];
+            let reopening_syn = syn_set && !ack_set && self.active.get(&key).is_some_and(|i| {
+                let flow = &self.flows[*i];
                 flow.packets > 0
                     && ((flow.handshake_seen && flow.saw_traffic_after_syn) || flow.closed)
             });
-            let make_new = match active.get(&key) {
+            let make_new = match self.active.get(&key) {
                 None => true,
                 // A reopen without a SYN is not split: a retransmission and a
                 // new session are indistinguishable once the handshake and
@@ -375,9 +433,9 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
                 Some(_) => reopening_syn,
             };
             if make_new {
-                let generation = *generations.entry(key).and_modify(|g| *g += 1).or_insert(0);
-                let i = flows.len();
-                flows.push(Flow {
+                let generation = *self.generations.entry(key).and_modify(|g| *g += 1).or_insert(0);
+                let i = self.flows.len();
+                self.flows.push(Flow {
                     id: i as u32,
                     generation,
                     key,
@@ -405,24 +463,23 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
                     first_ref: NO_REF,
                     last_ref: NO_REF,
                 });
-                active.insert(key, i);
+                self.active.insert(key, i);
                 i
             } else {
-                *active.get(&key).unwrap()
+                *self.active.get(&key).unwrap()
             }
         };
         if let Some(fk) = parsed.fragment {
-            fragments.insert(fk, flow_index);
+            self.fragments.insert(fk, flow_index);
         }
-        let ts_ns = (sec as i64) * 1_000_000_000 + (frac as i64) * if nanos { 1 } else { 1000 };
-        let flow = &mut flows[flow_index];
+        let flow = &mut self.flows[flow_index];
         if flow.packets == 0 {
             flow.first_ts_ns = ts_ns;
         }
         flow.last_ts_ns = ts_ns;
         flow.last_frame = frame;
         flow.packets += 1;
-        flow.captured_bytes += incl as u64;
+        flow.captured_bytes += captured_len as u64;
         if !parsed.non_initial_fragment {
             flow.payload_bytes += parsed.payload as u64;
             if parsed.src_is_left {
@@ -450,30 +507,283 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             flow.zero_window_events += u64::from(parsed.zero_window);
             flow.closed |= rst || flow.fin_mask == 3;
         }
-        let idx = ref_count;
+        let last_ref = self.flows[flow_index].last_ref;
+        let flow_id = self.flows[flow_index].id;
+        let idx = self.ref_count;
         write_ref(
-            &mut refs,
-            rec as u64,
-            (16 + incl) as u32,
+            &mut self.refs,
+            rec_offset,
+            rec_len,
             frame,
-            flow.last_ref,
-            flow.id,
+            last_ref,
+            flow_id,
+            rec_meta,
         )?;
+        let flow = &mut self.flows[flow_index];
         if flow.first_ref == NO_REF {
             flow.first_ref = idx;
         }
         flow.last_ref = idx;
-        ref_count += 1;
+        self.ref_count += 1;
         if frame % 1_000_000 == 0 {
             eprintln!(
                 "indexed frame={frame} flows={} elapsed={:.2}s",
-                flows.len(),
-                started.elapsed().as_secs_f64()
+                self.flows.len(),
+                self.started.elapsed().as_secs_f64()
             );
         }
+        Ok(())
     }
-    refs.flush()?;
-    refs.get_ref().sync_all()?;
+}
+
+fn scan(source: &Path, out: &Path) -> Result<()> {
+    fs::create_dir_all(out)?;
+    let ready = out.join("READY");
+    if ready.exists() {
+        fs::remove_file(&ready)?;
+    }
+    let started = Instant::now();
+    let file = File::open(source)?;
+    let map = unsafe { Mmap::map(&file)? };
+    if map.len() < 4 {
+        bail!("capture is too short to identify its format");
+    }
+    let refs_tmp = out.join("refs.bin.tmp");
+    let mut state = StreamIndex::new(
+        BufWriter::with_capacity(4 << 20, File::create(&refs_tmp)?),
+        started,
+    );
+    let mut frame = 0u32;
+    let is_pcapng = map[0..4] == [0x0a, 0x0d, 0x0d, 0x0a];
+    // (section, interface, linktype, snaplen, ts_binary, ts_exponent, ts_offset, big_endian)
+    let mut interface_rows: Vec<(u32, u32, u16, u32, u8, u8, i64, u8)> = Vec::new();
+    let format: &str;
+    let timestamp_precision: String;
+    let linktype_meta: String;
+
+    if !is_pcapng {
+        if map.len() < 24 {
+            bail!("capture is shorter than a PCAP header");
+        }
+        let (endian, nanos) = match &map[0..4] {
+            [0xd4, 0xc3, 0xb2, 0xa1] => (Endian::Little, false),
+            [0xa1, 0xb2, 0xc3, 0xd4] => (Endian::Big, false),
+            [0x4d, 0x3c, 0xb2, 0xa1] => (Endian::Little, true),
+            [0xa1, 0xb2, 0x3c, 0x4d] => (Endian::Big, true),
+            _ => bail!("unrecognised capture header: only classic PCAP and PCAPNG are supported"),
+        };
+        let linktype = u32_at(&map, 20, endian)?;
+        if linktype != 1 {
+            bail!("stage A supports Ethernet PCAP only (linktype {linktype})");
+        }
+        format = "pcap";
+        linktype_meta = linktype.to_string();
+        timestamp_precision = if nanos { "nanosecond".into() } else { "microsecond".into() };
+        let mut pos = 24usize;
+        while pos + 16 <= map.len() {
+            let rec = pos;
+            let sec = u32_at(&map, pos, endian)?;
+            let frac = u32_at(&map, pos + 4, endian)?;
+            let incl = u32_at(&map, pos + 8, endian)? as usize;
+            pos += 16;
+            if incl > map.len() - pos {
+                bail!("truncated packet record at frame {}", frame + 1);
+            }
+            frame = frame
+                .checked_add(1)
+                .context("capture exceeds u32 frame numbers")?;
+            let packet = &map[pos..pos + incl];
+            pos += incl;
+            let ts_ns = (sec as i64) * 1_000_000_000 + (frac as i64) * if nanos { 1 } else { 1000 };
+            if let Some(parsed) = parse_tcp(packet, linktype) {
+                state.observe(
+                    parsed,
+                    frame,
+                    ts_ns,
+                    rec as u64,
+                    (16 + incl) as u32,
+                    0,
+                    incl,
+                )?;
+            }
+        }
+    } else {
+        format = "pcapng";
+        linktype_meta = "mixed".into();
+        timestamp_precision = "pcapng-interface".into();
+        let mut pos = 0usize;
+        let mut endian = Endian::Little;
+        let mut sections: Vec<Vec<InterfaceInfo>> = Vec::new();
+        let mut section_big: Vec<bool> = Vec::new();
+        while pos + 12 <= map.len() {
+            if map[pos..pos + 4] == [0x0a, 0x0d, 0x0d, 0x0a] {
+                if pos + 28 > map.len() {
+                    bail!("truncated pcapng section header at offset {pos}");
+                }
+                endian = match &map[pos + 8..pos + 12] {
+                    [0x4d, 0x3c, 0x2b, 0x1a] => Endian::Little,
+                    [0x1a, 0x2b, 0x3c, 0x4d] => Endian::Big,
+                    _ => bail!("invalid pcapng byte-order magic at offset {pos}"),
+                };
+                let bl = u32_at(&map, pos + 4, endian)? as usize;
+                if bl < 28
+                    || bl % 4 != 0
+                    || pos.checked_add(bl).map_or(true, |e| e > map.len())
+                {
+                    bail!("malformed pcapng section header at offset {pos}");
+                }
+                if u32_at(&map, pos + bl - 4, endian)? as usize != bl {
+                    bail!("pcapng section block length mismatch at offset {pos}");
+                }
+                sections.push(Vec::new());
+                section_big.push(matches!(endian, Endian::Big));
+                pos += bl;
+                continue;
+            }
+            if sections.is_empty() {
+                bail!("pcapng packet data appears before a section header");
+            }
+            let btype = u32_at(&map, pos, endian)?;
+            let bl = u32_at(&map, pos + 4, endian)? as usize;
+            if bl < 12
+                || bl % 4 != 0
+                || pos.checked_add(bl).map_or(true, |e| e > map.len())
+            {
+                bail!("malformed pcapng block at offset {pos}");
+            }
+            if u32_at(&map, pos + bl - 4, endian)? as usize != bl {
+                bail!("pcapng block length mismatch at offset {pos}");
+            }
+            let section_index = sections.len() - 1;
+            match btype {
+                0x00000001 => {
+                    if bl < 20 {
+                        bail!("truncated pcapng interface block at offset {pos}");
+                    }
+                    let linktype = u16_at(&map, pos + 8, endian)?;
+                    let snaplen = u32_at(&map, pos + 12, endian)?;
+                    let mut ts = TsResolution::default();
+                    let option_end = pos + bl - 4;
+                    let mut o = pos + 16;
+                    while o + 4 <= option_end {
+                        let code = u16_at(&map, o, endian)?;
+                        let olen = u16_at(&map, o + 2, endian)? as usize;
+                        if code == 0 {
+                            break;
+                        }
+                        let vstart = o + 4;
+                        if vstart + olen > option_end {
+                            bail!("truncated pcapng interface option at offset {o}");
+                        }
+                        match code {
+                            9 if olen >= 1 => {
+                                let b = map[vstart];
+                                if b & 0x80 != 0 {
+                                    ts.binary = true;
+                                    ts.exponent = b & 0x7f;
+                                } else {
+                                    ts.binary = false;
+                                    ts.exponent = b;
+                                }
+                            }
+                            14 if olen >= 8 => {
+                                ts.offset_sec = u64_at(&map, vstart, endian)? as i64;
+                            }
+                            _ => {}
+                        }
+                        o = vstart + ((olen + 3) & !3);
+                    }
+                    sections[section_index].push(InterfaceInfo {
+                        linktype,
+                        snaplen,
+                        ts,
+                    });
+                }
+                0x00000006 | 0x00000002 => {
+                    if bl < 32 {
+                        bail!("truncated pcapng packet block at offset {pos}");
+                    }
+                    let iface = if btype == 6 {
+                        u32_at(&map, pos + 8, endian)?
+                    } else {
+                        u16_at(&map, pos + 8, endian)? as u32
+                    };
+                    let Some(info) = sections[section_index].get(iface as usize) else {
+                        bail!("pcapng packet references unknown interface {iface}");
+                    };
+                    let ts_high = u32_at(&map, pos + 12, endian)? as u64;
+                    let ts_low = u32_at(&map, pos + 16, endian)? as u64;
+                    let caplen = u32_at(&map, pos + 20, endian)? as usize;
+                    if caplen > bl - 32 {
+                        bail!("pcapng packet data exceeds its block at offset {pos}");
+                    }
+                    frame = frame
+                        .checked_add(1)
+                        .context("capture exceeds u32 frame numbers")?;
+                    let packet = &map[pos + 28..pos + 28 + caplen];
+                    let ts_ns = ts_to_ns((ts_high << 32) | ts_low, &info.ts);
+                    let meta = (iface & 0xffff)
+                        | ((section_index as u32) << 16)
+                        | (if section_big[section_index] { 1u32 << 31 } else { 0 });
+                    if let Some(parsed) = parse_tcp(packet, info.linktype as u32) {
+                        state.observe(parsed, frame, ts_ns, pos as u64, bl as u32, meta, caplen)?;
+                    }
+                }
+                0x00000003 => {
+                    if bl < 16 {
+                        bail!("truncated pcapng simple packet block at offset {pos}");
+                    }
+                    let Some(info) = sections[section_index].get(0) else {
+                        bail!("pcapng simple packet block has no interface");
+                    };
+                    let origlen = u32_at(&map, pos + bl - 8, endian)? as usize;
+                    let data_area = bl - 16;
+                    let snaplen = info.snaplen as usize;
+                    let caplen = if origlen <= data_area {
+                        origlen
+                    } else if snaplen > 0 {
+                        snaplen.min(data_area)
+                    } else {
+                        data_area
+                    };
+                    if caplen > data_area {
+                        bail!("invalid pcapng simple packet length at offset {pos}");
+                    }
+                    frame = frame
+                        .checked_add(1)
+                        .context("capture exceeds u32 frame numbers")?;
+                    let packet = &map[pos + 8..pos + 8 + caplen];
+                    let meta = ((section_index as u32) << 16)
+                        | (if section_big[section_index] { 1u32 << 31 } else { 0 });
+                    if let Some(parsed) = parse_tcp(packet, info.linktype as u32) {
+                        state.observe(parsed, frame, 0, pos as u64, bl as u32, meta, caplen)?;
+                    }
+                }
+                _ => {}
+            }
+            pos += bl;
+        }
+        if sections.is_empty() {
+            bail!("pcapng capture has no section header block");
+        }
+        for (section, list) in sections.iter().enumerate() {
+            for (interface, info) in list.iter().enumerate() {
+                interface_rows.push((
+                    section as u32,
+                    interface as u32,
+                    info.linktype,
+                    info.snaplen,
+                    if info.ts.binary { 1 } else { 0 },
+                    info.ts.exponent,
+                    info.ts.offset_sec,
+                    if section_big[section] { 1 } else { 0 },
+                ));
+            }
+        }
+    }
+
+    state.refs.flush()?;
+    state.refs.get_ref().sync_all()?;
     let db_tmp = out.join("capture.sqlite.tmp");
     if db_tmp.exists() {
         fs::remove_file(&db_tmp)?;
@@ -481,6 +791,10 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
     let mut db = Connection::open(&db_tmp)?;
     db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
       CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE interfaces(section INTEGER NOT NULL,interface INTEGER NOT NULL,
+       linktype INTEGER NOT NULL,snaplen INTEGER NOT NULL,ts_binary INTEGER NOT NULL,
+       ts_exponent INTEGER NOT NULL,ts_offset INTEGER NOT NULL,big_endian INTEGER NOT NULL,
+       PRIMARY KEY(section,interface));
       CREATE TABLE flows(id INTEGER PRIMARY KEY,generation INTEGER NOT NULL,family INTEGER NOT NULL,
        left_addr TEXT NOT NULL,left_port INTEGER NOT NULL,right_addr TEXT NOT NULL,right_port INTEGER NOT NULL,
        first_frame INTEGER NOT NULL,last_frame INTEGER NOT NULL,first_ts_ns INTEGER NOT NULL,last_ts_ns INTEGER NOT NULL,
@@ -491,26 +805,19 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
     let meta = fs::metadata(source)?;
     let mtime = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
     let entries = [
-        ("format", "pcap".to_string()),
+        ("format", format.to_string()),
         (
             "source_path",
             fs::canonicalize(source)?.display().to_string(),
         ),
         ("source_size", meta.len().to_string()),
         ("source_mtime_ns", mtime.to_string()),
-        ("linktype", linktype.to_string()),
-        (
-            "timestamp_precision",
-            if nanos {
-                "nanosecond".into()
-            } else {
-                "microsecond".into()
-            },
-        ),
+        ("linktype", linktype_meta),
+        ("timestamp_precision", timestamp_precision),
         ("frames", frame.to_string()),
-        ("tcp_packets", tcp_packets.to_string()),
-        ("flows", flows.len().to_string()),
-        ("refs", ref_count.to_string()),
+        ("tcp_packets", state.tcp_packets.to_string()),
+        ("flows", state.flows.len().to_string()),
+        ("refs", state.ref_count.to_string()),
         ("index_seconds", started.elapsed().as_secs_f64().to_string()),
         ("index_version", env!("CARGO_PKG_VERSION").into()),
     ];
@@ -523,8 +830,18 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
             )?;
         }
         {
+            let mut st = tx.prepare(
+                "INSERT INTO interfaces(section,interface,linktype,snaplen,ts_binary,ts_exponent,ts_offset,big_endian) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            )?;
+            for row in &interface_rows {
+                st.execute(params![
+                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7
+                ])?;
+            }
+        }
+        {
             let mut st=tx.prepare("INSERT INTO flows(id,generation,family,left_addr,left_port,right_addr,right_port,first_frame,last_frame,first_ts_ns,last_ts_ns,packets,captured_bytes,payload_bytes,left_payload_bytes,right_payload_bytes,client_is_left,syn_seen,fin_mask,rst_seen,zero_window_events,closed,first_ref,last_ref) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)")?;
-            for f in &flows {
+            for f in &state.flows {
                 st.execute(params![
                     f.id,
                     f.generation,
@@ -571,8 +888,10 @@ fn scan(source: &Path, out: &Path) -> Result<()> {
         format!("packettrain-index {}\n", env!("CARGO_PKG_VERSION")),
     )?;
     println!(
-        "indexed frames={frame} tcp_packets={tcp_packets} flows={} refs={ref_count} seconds={:.3}",
-        flows.len(),
+        "indexed frames={frame} tcp_packets={} flows={} refs={} seconds={:.3}",
+        state.tcp_packets,
+        state.flows.len(),
+        state.ref_count,
         started.elapsed().as_secs_f64()
     );
     Ok(())
@@ -602,6 +921,32 @@ fn extract(index: &Path, flow_id: u32, out: &Path) -> Result<()> {
     if source_meta.len() != expected_size || actual_mtime != expected_mtime {
         bail!("source capture changed; rebuild the index");
     }
+    let format = metadata_value(&db, "format").unwrap_or_else(|_| "pcap".into());
+    let mut interfaces: HashMap<(u32, u16), InterfaceInfo> = HashMap::new();
+    if format == "pcapng" {
+        let mut stmt = db.prepare(
+            "SELECT section,interface,linktype,snaplen,ts_binary,ts_exponent,ts_offset FROM interfaces",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                r.get::<_, u16>(1)?,
+                InterfaceInfo {
+                    linktype: r.get::<_, u16>(2)?,
+                    snaplen: r.get::<_, u32>(3)?,
+                    ts: TsResolution {
+                        binary: r.get::<_, u8>(4)? != 0,
+                        exponent: r.get::<_, u8>(5)?,
+                        offset_sec: r.get::<_, i64>(6)?,
+                    },
+                },
+            ))
+        })?;
+        for row in rows {
+            let (section, interface, info) = row?;
+            interfaces.insert((section, interface), info);
+        }
+    }
     let (last_ref, packets): (u64, u64) = db.query_row(
         "SELECT last_ref,packets FROM flows WHERE id=?1",
         [flow_id],
@@ -623,10 +968,11 @@ fn extract(index: &Path, flow_id: u32, out: &Path) -> Result<()> {
         let frame = u32::from_le_bytes(row[12..16].try_into()?);
         let previous = u64::from_le_bytes(row[16..24].try_into()?);
         let owner = u32::from_le_bytes(row[24..28].try_into()?);
+        let meta = u32::from_le_bytes(row[28..32].try_into()?);
         if owner != flow_id {
             bail!("reference chain crossed into flow {owner}");
         }
-        chain.push((frame, source_offset, source_len));
+        chain.push((frame, source_offset, source_len, meta));
         current = previous;
         if chain.len() > packets as usize {
             bail!("reference chain cycle detected");
@@ -647,11 +993,90 @@ fn extract(index: &Path, flow_id: u32, out: &Path) -> Result<()> {
             .write(true)
             .open(&temp)?,
     );
-    writer.write_all(&capture[0..24])?;
-    for (_, off, len) in &chain {
-        let a = *off as usize;
-        let b = a + *len as usize;
-        writer.write_all(capture.get(a..b).context("source record outside capture")?)?;
+    if format == "pcapng" {
+        // Synthesize a classic nanosecond PCAP from the referenced PCAPNG
+        // packet blocks. TShark reads it exactly like a native capture while
+        // the extracted file stays bounded to this flow.
+        let mut header = [0u8; 24];
+        header[0..4].copy_from_slice(&[0x4d, 0x3c, 0xb2, 0xa1]);
+        header[4..6].copy_from_slice(&2u16.to_le_bytes());
+        header[6..8].copy_from_slice(&4u16.to_le_bytes());
+        header[16..20].copy_from_slice(&262144u32.to_le_bytes());
+        header[20..24].copy_from_slice(&1u32.to_le_bytes());
+        writer.write_all(&header)?;
+        for (frame, off, block_len, meta) in &chain {
+            let e = if meta & (1u32 << 31) != 0 {
+                Endian::Big
+            } else {
+                Endian::Little
+            };
+            let section = (meta >> 16) & 0x7fff;
+            let interface = (meta & 0xffff) as u16;
+            let info = interfaces
+                .get(&(section, interface))
+                .with_context(|| format!("missing PCAPNG interface metadata for frame {frame}"))?;
+            let off = *off as usize;
+            let bl = *block_len as usize;
+            let btype = u32_at(&capture, off, e)?;
+            let (ts_ns, caplen, origlen, data_off) = match btype {
+                6 | 2 => {
+                    let ts_high = u32_at(&capture, off + 12, e)? as u64;
+                    let ts_low = u32_at(&capture, off + 16, e)? as u64;
+                    let caplen = u32_at(&capture, off + 20, e)? as usize;
+                    let origlen = u32_at(&capture, off + 24, e)?;
+                    if bl < 32 || caplen > bl - 32 {
+                        bail!("truncated PCAPNG packet block in index for frame {frame}");
+                    }
+                    (
+                        ts_to_ns((ts_high << 32) | ts_low, &info.ts),
+                        caplen,
+                        origlen,
+                        off + 28,
+                    )
+                }
+                3 => {
+                    if bl < 16 {
+                        bail!("truncated PCAPNG simple packet block in index for frame {frame}");
+                    }
+                    let origlen = u32_at(&capture, off + bl - 8, e)? as usize;
+                    let data_area = bl - 16;
+                    let snaplen = info.snaplen as usize;
+                    let caplen = if origlen <= data_area {
+                        origlen
+                    } else if snaplen > 0 {
+                        snaplen.min(data_area)
+                    } else {
+                        data_area
+                    };
+                    if caplen > data_area {
+                        bail!("invalid PCAPNG simple packet length for frame {frame}");
+                    }
+                    (0i64, caplen, origlen as u32, off + 8)
+                }
+                _ => bail!("index reference for frame {frame} is not a PCAPNG packet block"),
+            };
+            let ts_sec = ts_ns.div_euclid(1_000_000_000);
+            let ts_nsec = ts_ns.rem_euclid(1_000_000_000);
+            if !(0..=u32::MAX as i64).contains(&ts_sec) {
+                bail!("PCAPNG timestamp for frame {frame} is outside classic PCAP range");
+            }
+            writer.write_all(&(ts_sec as u32).to_le_bytes())?;
+            writer.write_all(&(ts_nsec as u32).to_le_bytes())?;
+            writer.write_all(&(caplen as u32).to_le_bytes())?;
+            writer.write_all(&origlen.to_le_bytes())?;
+            writer.write_all(
+                capture
+                    .get(data_off..data_off + caplen)
+                    .context("PCAPNG packet data outside capture")?,
+            )?;
+        }
+    } else {
+        writer.write_all(&capture[0..24])?;
+        for (_, off, len, _) in &chain {
+            let a = *off as usize;
+            let b = a + *len as usize;
+            writer.write_all(capture.get(a..b).context("source record outside capture")?)?;
+        }
     }
     writer.flush()?;
     writer.get_ref().sync_all()?;
@@ -765,6 +1190,52 @@ mod tests {
             f.write_all(&(p.len() as u32).to_le_bytes())?;
             f.write_all(&(p.len() as u32).to_le_bytes())?;
             f.write_all(p)?;
+        }
+        Ok(())
+    }
+
+    fn write_pcapng(path: &Path, frames: &[Vec<u8>], e: Endian) -> Result<()> {
+        let u16b = |v: u16| match e {
+            Endian::Little => v.to_le_bytes(),
+            Endian::Big => v.to_be_bytes(),
+        };
+        let u32b = |v: u32| match e {
+            Endian::Little => v.to_le_bytes(),
+            Endian::Big => v.to_be_bytes(),
+        };
+        let mut f = File::create(path)?;
+        // Section Header Block (28 bytes).
+        f.write_all(&u32b(0x0a0d0d0a))?;
+        f.write_all(&u32b(28))?;
+        f.write_all(&match e {
+            Endian::Little => [0x4d, 0x3c, 0x2b, 0x1a],
+            Endian::Big => [0x1a, 0x2b, 0x3c, 0x4d],
+        })?;
+        f.write_all(&u16b(1))?;
+        f.write_all(&u16b(0))?;
+        f.write_all(&(-1i64).to_le_bytes())?;
+        f.write_all(&u32b(28))?;
+        // Interface Description Block (20 bytes), Ethernet.
+        f.write_all(&u32b(1))?;
+        f.write_all(&u32b(20))?;
+        f.write_all(&u16b(1))?;
+        f.write_all(&u16b(0))?;
+        f.write_all(&u32b(262144))?;
+        f.write_all(&u32b(20))?;
+        for (i, packet) in frames.iter().enumerate() {
+            let padded = (packet.len() + 3) & !3;
+            let total = (32 + padded) as u32;
+            let units = (1_700_000_000u64 + i as u64) * 1_000_000;
+            f.write_all(&u32b(6))?;
+            f.write_all(&u32b(total))?;
+            f.write_all(&u32b(0))?;
+            f.write_all(&u32b((units >> 32) as u32))?;
+            f.write_all(&u32b(units as u32))?;
+            f.write_all(&u32b(packet.len() as u32))?;
+            f.write_all(&u32b(packet.len() as u32))?;
+            f.write_all(packet)?;
+            f.write_all(&vec![0u8; padded - packet.len()])?;
+            f.write_all(&u32b(total))?;
         }
         Ok(())
     }
@@ -893,6 +1364,41 @@ mod tests {
             6 * REF_SIZE as u64
         );
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pcapng_indexes_extracts_and_preserves_timestamps() -> Result<()> {
+        let a = [192, 0, 2, 1];
+        let b = [198, 51, 100, 2];
+        let syn = tcp_packet(a, b, 50000, 80, 0x02, &[]);
+        let synack = with_ack(tcp_packet(b, a, 80, 50000, 0x12, &[]), 5001);
+        let third = with_ack(tcp_packet(a, b, 50000, 80, 0x10, &[]), 9001);
+        let data = with_ack(tcp_packet(a, b, 50000, 80, 0x18, b"hello"), 9001);
+        for (label, endian) in [("le", Endian::Little), ("be", Endian::Big)] {
+            let root = scratch(&format!("pcapng-{label}"));
+            fs::create_dir_all(&root)?;
+            let source = root.join("f.pcapng");
+            let index = root.join("f.ptindex");
+            write_pcapng(&source, &[syn.clone(), synack.clone(), third.clone(), data.clone()], endian)?;
+            scan(&source, &index)?;
+            let db = Connection::open(index.join("capture.sqlite"))?;
+            let (packets, first, last): (i64, i64, i64) = db.query_row(
+                "SELECT packets,first_ts_ns,last_ts_ns FROM flows",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(packets, 4);
+            assert_eq!(first, 1_700_000_000 * 1_000_000_000);
+            assert_eq!(last, 1_700_000_003 * 1_000_000_000);
+            drop(db);
+            let out = root.join("flow0.pcap");
+            extract(&index, 0, &out)?;
+            let raw = fs::read(&out)?;
+            assert_eq!(&raw[0..4], &[0x4d, 0x3c, 0xb2, 0xa1]);
+            assert_eq!(packet_count(&out)?, 4);
+            fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 }

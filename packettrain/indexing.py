@@ -16,7 +16,7 @@ from pathlib import Path
 INDEX_DIR = Path(os.environ.get("PACKETTRAIN_INDEX_DIR", "/cache")).resolve()
 INDEX_BINARY = Path(os.environ.get("PACKETTRAIN_INDEX_BINARY", "/usr/local/bin/packettrain-index"))
 INDEX_TIMEOUT = int(os.environ.get("PACKETTRAIN_INDEX_TIMEOUT", "900"))
-INDEX_SCHEMA_VERSION = "3"
+INDEX_SCHEMA_VERSION = "4"
 REF_SIZE = 32
 NO_REF = (1 << 64) - 1
 _PROGRESS = re.compile(r"indexed frame=(\d+) flows=(\d+) elapsed=([0-9.]+)s")
@@ -25,7 +25,7 @@ _threads_lock = threading.Lock()
 
 
 def supported(path):
-    return path.suffix.lower() == ".pcap" and INDEX_BINARY.is_file()
+    return path.suffix.lower() in {".pcap", ".pcapng"} and INDEX_BINARY.is_file()
 
 
 def _identity(path):

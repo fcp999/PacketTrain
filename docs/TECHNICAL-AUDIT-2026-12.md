@@ -276,12 +276,13 @@ deliberately rather than guessing. Such captures are reported with no
 SYN-separated reopen, which is honest but less precise than a capture that
 includes the handshake.
 
-### PCAPNG indexing: deliberately deferred
+### PCAPNG indexing
 
-PCAPNG is not a different header around the same records: it is a block format
-with per-interface link types, an Interface Description Block that may appear
-after packets, multiple sections, and optional Simple Packet Blocks whose
-captured length must be derived from the interface snaplen. A partial parser
-would silently mis-index real captures, which is worse than the current honest
-fallback. PCAPNG continues to take the bounded TShark path
-(`MAX_PCAP_BYTES`/`MAX_PACKETS`), and the indexer keeps rejecting it explicitly.
+PCAPNG is a block format: section header blocks set byte order, interface
+description blocks carry link type, snaplen and timestamp resolution, and
+enhanced/simple packet blocks carry frames. The indexer parses SHB, IDB,
+EPB, obsolete Packet Block and SPB records, stores per-interface timestamp
+parameters in the index, and synthesises a classic nanosecond PCAP when
+extracting a flow. Malformed or truncated blocks fail the index instead of
+being skipped. Non-Ethernet interfaces are skipped because `parse_tcp`
+requires Ethernet framing; those captures still use the TShark fallback.
