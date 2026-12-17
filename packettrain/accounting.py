@@ -4,6 +4,7 @@ from collections import defaultdict
 from flask import abort
 
 from .integrity import endpoints, capture_integrity
+from .triage import analyze as analyze_triage
 from .decode import slicing_report
 from .behavior import classify_stream
 from .https import analyze_https
@@ -195,6 +196,7 @@ def stream_detail(packets, stream):
     delayed_ack = delayed_ack_nagle_analysis(group, mss[0] if mss else 1460)
     return {"summary": summary, "rtt_ms": round(rtt, 2) if rtt is not None else None,
             "rtt_source": source, "capture_side": side, "position": position,
+            "triage": analyze_triage(accounting_input, tcp_detail, window),
             "integrity": capture_integrity(accounting_input, summary["role_basis"]),
             "accounting": tcp_detail, "phases": phases, "symptoms": symptoms,
             "fingerprint": fingerprints,

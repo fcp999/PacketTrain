@@ -34,6 +34,14 @@
 #transactionRows tr.slow td{color:#ffbf86}#transactionRows tr:focus-visible{outline:2px solid #93D500}
 .packet-table tr.range-match{background:#1d352c}.bounce-arrow.range-match{stroke-width:3;opacity:1}
 #transactionPeriod{margin:6px 0;color:#93D500}
+#triageCard{margin-bottom:15px}
+#timeRows td:nth-child(2){min-width:120px}
+#timeRows .shareBar{display:block;height:5px;background:#263e4d;margin-top:4px;border-radius:3px}
+#timeRows .shareBar i{display:block;height:100%;background:#67cbb6;border-radius:3px}
+#limitRows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:12px}
+#limitRows article{background:#10202b;border:1px solid #345264;padding:14px;border-radius:10px}
+#limitRows button{margin:3px 5px 3px 0}
+#triageCard button.inspect{padding:5px 9px;font-size:12px}
 </style></head><body><main>
 <header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.16.2</div></div></header>
 <section class="toolbar"><label>Capture from /pcaps<select id="file"></select></label><button id="refresh">↻ Refresh files</button><label class="streams">TCP stream<select id="stream"></select></label><div class="stream-nav"><button id="prevStream" type="button" title="Previous TCP stream" aria-label="Previous TCP stream">‹</button><button id="nextStream" type="button" title="Next TCP stream" aria-label="Next TCP stream">›</button><button id="load">Load flow</button></div><button id="resetPanels" type="button" title="Restore original panel positions" disabled>Reset layout</button><label>Capture point<select id="side"><option value="auto">Auto-detect</option><option value="client">Near client</option><option value="server">Near server</option></select></label><label>RTT override (ms)<input id="rttOverride" type="number" min="0.001" step="0.1" placeholder="Measured RTT" style="width:140px"></label></section>
@@ -42,6 +50,16 @@
 <section class="card" id="transactionsCard" hidden style="margin-bottom:15px"><h2>Encrypted exchanges / transaction candidates</h2><div id="transactionSummary" class="hint small"></div><div id="transactionPeriod" class="small"></div><div id="transactionHistogram" class="plot" style="height:200px"></div><div class="hint small">Select a row to highlight its packet interval. Byte counts include TLS overhead.</div><div class="table-wrap"><table class="packet-table"><thead><tr><th>#</th><th>Start (ms)</th><th>Client B</th><th>Server B</th><th>Wait (ms)</th><th>Service est. (ms)</th><th>Response span (ms)</th><th>Idle after (ms)</th><th>Frames</th><th>Confidence</th></tr></thead><tbody id="transactionRows"></tbody></table></div><button type="button" id="clearTransactionRange">Clear interval</button><p id="transactionLimit" class="hint small"></p></section>
 <section class="card" id="integrityCard" hidden><h2>Capture integrity</h2>
 <p class="hint small" id="integrityBasis"></p><div id="integrityRows"></div></section>
+<section class="card" id="triageCard" hidden>
+<h2>TCP time and throughput</h2>
+<p id="timeSummary"></p>
+<div class="table-wrap" id="timeTable"><table class="packet-table">
+<thead><tr><th>Observed interval</th><th>Share</th><th>Total</th><th>Count</th><th>Inspect longest</th></tr></thead>
+<tbody id="timeRows"></tbody></table></div>
+<p class="hint small">A turn measures time between opposite payloads, including intervening ACKs. It can include network and endpoint delays. Same-direction gaps over 200 ms stay unclassified. Zero windows take priority.</p>
+<h3>Throughput by sender</h3><div id="limitRows"></div>
+<p class="hint small" id="modelBasis"></p>
+</section>
 <section class="card" id="diagnosisCard" hidden><h2>Evidence-based diagnosis</h2><div id="diagnosisRows"></div><p class="hint small" id="diagnosisLimit"></p></section>
 <section class="card" id="exchangeFingerprintCard" hidden><h2>Encrypted exchange fingerprints</h2><p class="hint small">Approximate size groups, not application identities. Select a group to inspect its first exchange.</p><div class="table-wrap"><table class="packet-table"><thead><tr><th>Count</th><th>Client B</th><th>Server B</th><th>Median wait</th><th>Max wait</th></tr></thead><tbody id="exchangeFingerprintRows"></tbody></table></div></section>
 <section class="card" id="activityCard"><h2>Capture-wide activity</h2><div class="controls"><label><input type="checkbox" id="activityClient" checked>Selected client only</label><button id="loadActivity">Load timeline</button></div><div id="activityNote" class="hint small"></div><div id="activityPlot"></div></section>
@@ -190,6 +208,68 @@ function highlightTransactions(){
 $('clearTransactionRange').onclick=()=>clearSelection();
 
 
+function showTriage(report,rtt,rate){
+ $('triageCard').hidden=!report;
+ if(!report)return;
+ const {timing,directions}=report,rows=$('timeRows'),limits=$('limitRows');
+ rows.replaceChildren();limits.replaceChildren();
+ const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:3});
+ const ms=n=>fmt(n)+' ms';
+ const mbps=n=>n==null?'rate unavailable':(n>0&&n<0.001?'<0.001':fmt(n))+' Mbps';
+ function add(parent,tag,value){
+  const node=document.createElement(tag);node.textContent=value;parent.append(node);return node
+ }
+ function inspect(parent,label,action){
+  const b=add(parent,'button',label);b.type='button';b.className='inspect';b.onclick=action;
+ }
+ $('timeTable').hidden=!timing.rows.length;
+ $('timeSummary').textContent=timing.reason||ms(timing.duration_ms)+' from first to last frame. Each interval counts once.';
+ for(const row of timing.rows){
+  const tr=add(rows,'tr','');
+  add(tr,'td',row.label);
+  const td=add(tr,'td',fmt(row.share)+'%'),bar=add(td,'span','');
+  bar.className='shareBar';add(bar,'i','').style.width=row.share+'%';
+  add(tr,'td',ms(row.duration_ms));add(tr,'td',fmt(row.count));
+  inspect(add(tr,'td',''),ms(row.longest_ms)+' ↗',()=>{
+   stop();setTime(row.start_ms);setSelection(null,row.start_ms,row.end_ms);
+   $('rangeNote').textContent=row.label+' · '+ms(row.start_ms)+' to '+ms(row.end_ms);
+  });
+ }
+ const bdp=rtt>0&&rate>0?rate*rtt*125:null;
+ const roles=flow.integrity?.role_basis==='first sender'?' Endpoint roles are tentative.':'';
+ $('modelBasis').textContent=(bdp==null?'Set the RTT to model the receive window.':
+  'At '+fmt(rate)+' Mbps and '+ms(rtt)+' RTT, the bandwidth-delay product is '+fmt(bdp)+' bytes.')+
+  ' Goodput uses unique observed payload over the entire stream, including idle time. The window model assumes a steady RTT and window. It cannot establish path capacity.'+roles;
+ if(!directions.length)limits.textContent='No TCP payload observed.';
+ for(const d of directions){
+  const box=add(limits,'article',''),w=d.median_window,e=d.evidence;
+  const ceiling=w!=null&&rtt>0?w*0.008/rtt:null;
+  const heading=d.direction==='out'?'Client → server':'Server → client';
+  add(box,'strong',heading+' · '+mbps(d.goodput_mbps));
+  add(box,'p',fmt(d.unique_bytes)+' unique bytes · '+(w==null?'Peer window unknown':
+   'median peer window '+fmt(w)+' B across '+fmt(d.window_samples)+' ACKs'));
+  let finding='Insufficient evidence to identify a limiter.';
+  if(!timing.duration_ms||e.previous_segment_not_captured.count){
+   finding='Capture gaps or timing limits weaken throughput estimates.';
+  }else if(ceiling!=null&&bdp!=null){
+   const pressure=e.window_full.count>=2 && d.window_samples>=3;
+   finding=w===0?'Median advertised window is zero. Inspect flow control.':
+    pressure&&w<bdp?'Possible receive-window limit. Repeated full windows and a median below the modeled BDP.':
+    w<bdp?'Median window below modeled BDP. Sustained window pressure is unconfirmed.':
+    'Median window covers the modeled BDP. Smaller windows can still cause stalls.';
+  }
+  if(ceiling!=null)add(box,'div','Window / RTT estimate · '+mbps(ceiling));
+  add(box,'p',finding);
+  for(const [key,label] of [['window_full','Window full'],['retrans','Retransmission'],['previous_segment_not_captured','Sequence gap']]){
+   const item=e[key];if(!item.count)continue;
+   inspect(box,label+' × '+item.count+' · #'+item.frame,()=>{
+    clearSelection();$('rangeNote').textContent='Full conversation';
+    selectPacket(flow.packets.find(p=>p.frame===item.frame));
+   });
+  }
+ }
+}
+
 function showIntegrity(report){
  const rows=$('integrityRows');
  rows.replaceChildren();
@@ -235,6 +315,7 @@ function showDiagnostics(d, groups){
 let workspaceRequest=0,comparisonRequest=0;
 function resetComparison(){comparisonRequest++;$('compareOutput').replaceChildren();$('runCompare').disabled=false;}
 function resetWorkspaceExtras(){
+ $('triageCard').hidden=true;
  workspaceRequest++;comparisonRequest++;$('activityNote').textContent='';$('compareOutput').replaceChildren();
  if(window.Plotly&&$('activityPlot').data)Plotly.purge($('activityPlot'));
  $('activityPlot').style.removeProperty('height');
@@ -697,7 +778,7 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  plot('gRtt',[{x:rttOut.map(p=>p[0]),y:rttOut.map(p=>p[1]),name:'client \u2192 server',mode:'markers',marker:{color:'#93D500',size:5}},{x:rttIn.map(p=>p[0]),y:rttIn.map(p=>p[1]),name:'server \u2192 client',mode:'markers',marker:{color:'#d9abff',size:5}}],{xaxis:{title:{text:'ms'}},yaxis:{title:{text:'ms'}}});
  $('graphsHint').textContent=`${packets.length} records · ${acc.unique_payload_bytes.client+acc.unique_payload_bytes.server} unique payload bytes (retransmission overlap counted once)`;
 }
-for(const id of ['metricsCard','httpsCard','transactionsCard','integrityCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
+for(const id of ['metricsCard','httpsCard','transactionsCard','integrityCard','triageCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
 makeCollapsible('bounceCard',true);
 installGraphPromoteButtons();setGraphsVisible(false);restorePanelLayout();$('resetPanels').onclick=resetPanelLayout;
 $('prevStream').onclick=()=>stepStream(-1);$('nextStream').onclick=()=>stepStream(1);
@@ -763,6 +844,7 @@ if(rttSpread&&!rttSpread.insufficient){
  $('rtt').innerHTML=(rtt?`${rtt.toFixed(1)} <small>ms</small>`:`${spread.median_ms.toFixed(1)} <small>ms</small>`)
   +`<small class="rttTail"> P95 ${spread.p95_ms.toFixed(1)}</small>`;
 }$('serialize').innerHTML=frameBytes?`${(frameBytes*8/(rate*1000)).toFixed(2)} <small>ms / ${frameBytes} B</small>`:'—';$('bdp').innerHTML=rtt?`${(rate*1000*rtt/8/1000).toFixed(1)} <small>kB</small>`:'—';$('meta').textContent=`Effective capture side: ${captureSide}${flow.capture_side!==captureSide?' (handshake said: '+flow.capture_side+')':''}${flow.handshake_legs_ms?' ['+flow.handshake_legs_ms.join(' / ')+' ms]':''}. RTT source: ${override>0?'manual override':flow.rtt_source}. ${flow.note}`;
+ showTriage(flow.triage,rtt,rate);
  showPattern(flow.pattern);showHttps(flow.https);showTransactions(flow.transactions);showIntegrity(flow.integrity);showDiagnostics(flow.diagnosis,flow.exchange_fingerprints);showSlicing(flow.slicing);renderGraphs();showPosition(flow.position);showPhases(flow.phases);showSymptoms(flow.symptoms);showFingerprint(flow.fingerprint);loadPlayback();
  const facts=[trace.mss?.length?'Advertised MSS: '+trace.mss.join(' / ')+' B':'MSS unavailable',trace.large_capture_records?`${trace.large_capture_records} large capture records (GRO/LRO or jumbo)`:'',trace.first_flight_packets?`First data flight: ${trace.first_flight_packets} captured records / ${trace.first_flight_bytes.toLocaleString()} B`:'',`${trace.retransmissions||0} retransmissions · ${trace.sack_packets||0} SACK records · ${trace.psh_packets||0} PSH records`];$('facts').textContent=facts.filter(Boolean).join('  •  ');$('packetCount').previousElementSibling.textContent='Captured TCP records';
  const burst=trace.burst||{};
