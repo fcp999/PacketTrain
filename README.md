@@ -84,6 +84,27 @@ acknowledgment. Stale ACKs cannot reopen data and SACK does not remove bytes.
 The TCP accounting panel unwraps sequence numbers relative to the observed
 send frontier. Gaps of half the sequence space or more are ambiguous.
 
+## TCP time and throughput
+
+Select a stream and click **Inspect longest** in a time category to select
+its longest uninterrupted span in the graphs and packet views. Each instant
+from the first to the last observed frame counts once. Overlap priority is
+zero-window advertisements, completed TCP setup, visible ClientHello to
+ServerHello, opposite-direction payload turns, then same-direction payload
+gaps up to 200 ms. Other time stays unclassified. Intervening pure ACKs do
+not split a payload turn. A turn can include path delay, endpoint processing
+or idle time, and does not establish a transaction boundary. Reversed
+timestamps suppress the breakdown and goodput estimates.
+
+Each sender's observed goodput uses unique captured payload over the whole
+stream duration. The window model uses the median advertised peer window
+on ACKs between the sender's first and last payload records. It requires
+both SYNs to assess scaling. Adjust the modeled link speed and RTT to compare
+the bandwidth-delay product with that window. A possible receive-window
+limit requires at least three samples, two window-full markers and a positive
+median below the modeled bandwidth-delay product. These thresholds are
+heuristics. Click an evidence button to inspect its first frame.
+
 ## Diagnostic workspace
 
 Evidence-based diagnosis combines observed zero windows, retransmission indicators,
