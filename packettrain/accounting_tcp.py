@@ -5,6 +5,9 @@ distinct from zero throughout: a measurement that cannot be taken returns None
 rather than a misleading 0.
 """
 
+from bisect import bisect_left
+
+
 # A burst is consecutive same-direction payload records no more than this far
 # apart. Disclosed with the result because the number is a choice, not a fact.
 BURST_GAP_S = 0.2
@@ -39,24 +42,32 @@ def relative(value, base):
     return (value - base) % SEQ_SPACE
 
 
-def _seq_ranges(packets, from_client):
-    """Collect (start, end) payload sequence ranges for one direction, relative
-    to that direction's initial sequence number.
+def _extend(raw, base, frontier):
+    """Choose the epoch nearest the send frontier (requires gaps below 2**31)."""
+    half = SEQ_SPACE // 2
+    return frontier + (raw - base - frontier + half) % SEQ_SPACE - half
 
-    Handles wraparound by splitting a range that crosses 2^32.
-    """
-    base = initial_sequence(packets, from_client)
-    ranges = []
+
+def _payload_events(packets, direction, base):
+    if base is None:
+        return
+    frontier = 0
     for p in packets:
-        if (p["direction"] == ("out" if from_client else "in")) and p["length"] > 0:
-            start = relative(p["seq"], base)
+        if p["direction"] == direction and p["length"] > 0:
+            start = _extend(p["seq"], base, frontier) + int(bool(p.get("syn")))
             end = start + p["length"]
-            if end > SEQ_SPACE:
-                ranges.append((start, SEQ_SPACE))
-                ranges.append((0, end - SEQ_SPACE))
-            else:
-                ranges.append((start, end))
-    return ranges
+            frontier = max(frontier, end)
+            yield p, start, end
+        elif (p["direction"] != direction and p.get("ack") is not None
+              and p.get("ack_flag", p["ack"] != 0)):
+            yield p, None, _extend(p["ack"], base, frontier)
+
+
+def _seq_ranges(packets, from_client):
+    base = initial_sequence(packets, from_client)
+    direction = "out" if from_client else "in"
+    return [(start, end) for _, start, end in
+            _payload_events(packets, direction, base) if start is not None]
 
 
 def unique_payload(ranges):
@@ -143,50 +154,74 @@ def _timestamp(packet):
     return (ms / 1000.0) if ms is not None else 0.0
 
 
-def outstanding_bytes(packets):
-    """Observed unacknowledged payload over time, per direction.
+class _Flight:
+    """Disjoint outstanding intervals. Retire acknowledged prefixes once."""
 
-    This is observed outstanding data at the capture point, not the sender's
-    congestion window and not an RFC 6675 pipe estimate: the exact cwnd is not
-    carried in the TCP header.
-    """
+    def __init__(self):
+        self.ranges = []
+        self.head = self.total = 0
+        self.acked = None
+
+    def send(self, start, end):
+        if self.acked is not None:
+            start = max(start, self.acked)
+        if start >= end:
+            return
+        ranges = self.ranges
+        i = bisect_left(ranges, (start,), self.head)
+        if i > self.head and ranges[i-1][1] >= start:
+            i -= 1
+        j = i
+        while j < len(ranges) and ranges[j][0] <= end:
+            left, right = ranges[j]
+            self.total -= right - left
+            start, end = min(start, left), max(end, right)
+            j += 1
+        ranges[i:j] = [(start, end)]
+        self.total += end - start
+
+    def acknowledge(self, ack):
+        if self.acked is not None and ack <= self.acked:
+            return
+        self.acked = ack
+        while self.head < len(self.ranges):
+            start, end = self.ranges[self.head]
+            if start >= ack:
+                break
+            self.total -= min(end, ack) - start
+            if end > ack:
+                self.ranges[self.head] = (ack, end)
+                break
+            self.head += 1
+        if self.head and self.head * 2 >= len(self.ranges):
+            del self.ranges[:self.head]
+            self.head = 0
+
+
+def outstanding_bytes(packets):
+    """Sample captured payload still outstanding at each cumulative ACK."""
+    ordered = sorted(packets, key=_timestamp)  # stable for equal timestamps
     series = []
     for from_client, label in ((True, "out"), (False, "in")):
-        sent_packets = [p for p in packets
-                        if p["direction"] == ("out" if from_client else "in")
-                        and p["length"] > 0]
-        if not sent_packets:
+        if not any(p["direction"] == label and p["length"] > 0 for p in ordered):
             continue
-        base = initial_sequence(packets, from_client)
-        acks = [p for p in packets
-                if p["direction"] == ("in" if from_client else "out")
-                and p.get("ack") is not None and p.get("ack") != 0]
-        # Walk both series in timestamp order, growing the sent set as ACKs
-        # arrive. Counting payload sent AFTER an ACK would report data as
-        # outstanding before it was ever transmitted.
-        sent_packets.sort(key=_timestamp)
-        acks.sort(key=_timestamp)
-        sent_so_far = []
-        cursor = 0
-        for ack_packet in acks:
-            while (cursor < len(sent_packets)
-                   and _timestamp(sent_packets[cursor]) <= _timestamp(ack_packet)):
-                p = sent_packets[cursor]
-                start = relative(p["seq"], base)
-                sent_so_far.append((start, start + p["length"]))
-                cursor += 1
-            acked = relative(ack_packet["ack"], base)
-            open_ranges = [(max(start, acked), end) for start, end in sent_so_far
-                           if end > acked]
-            series.append({"time_ms": ack_packet.get("time_ms"), "direction": label,
-                           "outstanding": unique_payload(open_ranges),
-                           "cumulative_ack": acked,
-                           "sent_records_counted": cursor})
-    series.sort(key=lambda pt: (pt["time_ms"] if pt["time_ms"] is not None else 0))
+        base = initial_sequence(ordered, from_client)
+        flight = _Flight()
+        sent = 0
+        for packet, start, end in _payload_events(ordered, label, base):
+            if start is not None:
+                flight.send(start, end)
+                sent += 1
+                continue
+            flight.acknowledge(end)
+            series.append({"time_ms": packet.get("time_ms"), "direction": label,
+                           "outstanding": flight.total, "cumulative_ack": flight.acked,
+                           "sent_records_counted": sent})
+    series.sort(key=lambda pt: pt["time_ms"] or 0)
     return {"series": series,
-            "limitation": ("Reported as observed outstanding data, not cwnd. Sequence "
-                           "wraparound beyond one 2^32 window, loss, and SACK-based "
-                           "recovery are not modelled.")}
+            "limitation": ("Observed payload awaiting cumulative ACK, not cwnd. "
+                           "SACK does not drain this count. Gaps of 2^31 bytes or "
+                           "more can make sequence unwrapping ambiguous.")}
 
 
 def largest_burst(packets, gap_s=BURST_GAP_S):

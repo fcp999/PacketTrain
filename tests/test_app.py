@@ -1579,3 +1579,12 @@ def test_index_api_returns_202_while_background_build_runs(tmp_path, monkeypatch
     response = packettrain.app.test_client().get("/api/index?file=sample.pcap")
     assert response.status_code == 202
     assert response.json["frame"] == 1000
+
+
+def test_match_skips_detail_and_flow_exposes_integrity(tmp_path, monkeypatch):
+    client = _real_file_client(tmp_path, monkeypatch)
+    result = client.get("/api/flow?file=sample.pcap&stream=1").get_json()
+    assert result["integrity"]["role_basis"] == "first sender"
+    assert result["integrity"]["issues"][0]["frames"] == [1]
+    monkeypatch.setattr(packettrain, "stream_detail", None)
+    assert client.get("/api/match?file=sample.pcap").status_code == 200

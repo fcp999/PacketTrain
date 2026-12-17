@@ -67,6 +67,23 @@ h2 offered (not proof of negotiation) lowers confidence. Statistics describe
 inferred exchanges, not application SLA measurements. The last response has an
 open end if no next client turn was observed.
 
+## Capture integrity and outstanding bytes
+
+The Capture integrity card links to sample frames for missing handshake
+evidence, one-sided visibility, truncation, sequence gaps, decreasing
+timestamps and payloads larger than the peer's advertised MSS. A gap can
+reflect reordering or missing capture records. Oversized records can reflect
+offload. These checks cannot establish that a capture is complete.
+
+Detailed flows, comparison and fingerprint matching infer roles from the
+initial SYN, then SYN-ACK, then a TLS hello. Without these signals the first
+sender is a tentative client. The native index has its own summary labels.
+
+Outstanding bytes count distinct observed payload still awaiting cumulative
+acknowledgment. Stale ACKs cannot reopen data and SACK does not remove bytes.
+The TCP accounting panel unwraps sequence numbers relative to the observed
+send frontier. Gaps of half the sequence space or more are ambiguous.
+
 ## Diagnostic workspace
 
 Evidence-based diagnosis combines observed zero windows, retransmission indicators,
