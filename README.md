@@ -153,6 +153,24 @@ byte sizes (25% logarithmic buckets), not actual operation names. Capture-wide
 activity uses flow lifetimes on a common capture clock, with a client filter and
 clickable flow bars. Indexed Ethernet PCAPs use the flow manifest without TShark.
 
+## Instructor mode
+
+Open **Instructor mode** to hide analysis and stream labels. Choose an event
+or step through every captured packet. Use the previous six records to predict
+the next sender, flags, sequence and acknowledgment. **Play to question**
+animates the lead-in when RTT and capture position are available. Long
+lead-ins accelerate. Capture order determines the answer even if modeled
+departures overlap. Reveal the packet for a Wireshark filter and an annotated
+SVG ladder suitable for slides. Arrow spacing is illustrative.
+
+Select a packet before opening the lesson to bookmark that frame, or save a
+teaching note after revealing an answer. Use **Bookmarks** to replay them
+in capture order. Export the JSON to share with another instructor using the
+same capture filename and stream. Imports preserve existing notes. Matching
+uses stream metadata and boundary frames, not a capture checksum. JSON
+contains the filename, stream identifiers and notes. Bookmarks stay in local
+browser storage unless exported. Exit the lesson to switch streams.
+
 ## Compare captures
 
 1. Load a stream in capture A and choose a second file under **Compare captures**.
