@@ -211,6 +211,6 @@ def stream_detail(packets, stream):
             "sack": sack_analysis(group),
             "receiver_window": window,
             "https": https, "transactions": transactions, "slicing": slicing_report(group),
-            "note": "Incoming timestamps are arrival times at the capture point. One-way time is estimated as RTT/2; choose the capture side manually if the handshake is ambiguous."}
+            "note": "Timestamps measure passage at the capture point. Endpoint times assume symmetric paths and may include processing delay."}
     result["diagnosis"]["ranking"] = rank_causes(result)
     return result
