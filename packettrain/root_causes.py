@@ -100,6 +100,7 @@ def rank_causes(flow):
     # evidence, and do not infer application roles from the first sender alone.
     if not tentative and not {"Sequence gaps", "Truncated frames"}.intersection(issues):
         threshold = max(250, 4 * (flow["rtt_ms"] or 0))
+        packet_times = [p["time_ms"] for p in packets]
         for row in flow["triage"]["timing"]["rows"]:
             area = {"Client to server turn": "Server", "Server to client turn": "Client"}.get(row["label"])
             if not area or row["longest_ms"] < threshold:
@@ -107,7 +108,7 @@ def rank_causes(flow):
             a, b = row["start_ms"], row["end_ms"]
             sender = "out" if area == "Server" else "in"
             first = last = None
-            begin = bisect_left(packets, a, key=lambda p: p["time_ms"])
+            begin = bisect_left(packet_times, a)
             for index in range(begin, len(packets)):
                 p = packets[index]
                 if p["time_ms"] > b:
