@@ -139,19 +139,21 @@ function renderComparison(box,d,other,stream,near){
   nav.firstChild.disabled=pos===0;nav.lastChild.disabled=pos===d.samples.length-1;
   ladder.replaceChildren();
   const start=Math.max(0,Math.min(pos-4,d.samples.length-10)),items=d.samples.slice(start,start+10);
-  const canvas=svg('svg',{viewBox:'0 0 960 '+(50+items.length*50),role:'group','aria-label':'Paired frames in capture A order'},ladder);
-  const textAt=(x,y,t,color='#cee3eb')=>{const node=svg('text',{x,y,fill:color,'text-anchor':'middle','font-size':13},canvas);node.textContent=t;return node};
+  const pct=x=>x/960*100+'%';
+  const canvas=svg('svg',{height:50+items.length*50,role:'group','aria-label':'Paired frames in capture A order'},ladder);
+  const textAt=(x,y,t,color='#cee3eb')=>{const node=svg('text',{x:pct(x),y,fill:color,'text-anchor':'middle','font-size':13},canvas);node.textContent=t;return node};
   ['Client','Capture '+origin,'Capture '+far,'Server'].forEach((title,i)=>{
-   const x=60+i*280;textAt(x,20,title);svg('line',{x1:x,x2:x,y1:30,y2:40+items.length*50,stroke:'#476678'},canvas);
+   const x=60+i*280;textAt(x,20,title);svg('line',{x1:pct(x),x2:pct(x),y1:30,y2:40+items.length*50,stroke:'#476678'},canvas);
   });
   items.forEach((s,i)=>{
    const y=56+i*50,forward=s.direction==='out',color=forward?'#76d8cc':'#daafff';
-   if(start+i===pos)svg('rect',{x:0,y:y-23,width:960,height:48,fill:'#34637c',opacity:.38},canvas);
+   if(start+i===pos)svg('rect',{x:0,y:y-23,width:'100%',height:48,fill:'#34637c',opacity:.38},canvas);
    for(const [a,b] of [[60,340],[340,620],[620,900]]){
     const left=y+(a-480)/70*(forward?1:-1),right=y+(b-480)/70*(forward?1:-1);
-    svg('line',{x1:a,x2:b,y1:left,y2:right,stroke:color,'stroke-width':1.6,'stroke-dasharray':a===340?'none':'4 5'},canvas);
+    svg('line',{x1:pct(a),x2:pct(b),y1:left,y2:right,stroke:color,'stroke-width':1.6,'stroke-dasharray':a===340?'none':'4 5'},canvas);
     const x=forward?b:a,tip=forward?right:left;
-    svg('path',{d:'M'+x+' '+tip+' l'+(forward?-9:9)+' -4 v8 z',fill:color},canvas);
+    const head=svg('svg',{x:pct(x),y:tip,width:1,height:1,overflow:'visible'},canvas);
+    svg('path',{d:'M0 0 l'+(forward?-9:9)+' -4 v8 z',fill:color},head);
    }
    textAt(185,y-11,'+'+num(s.time_ms)+' ms',color);
    textAt(480,y-9,num(s.value_ms)+' ms',color);
