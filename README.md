@@ -123,6 +123,21 @@ clock and the selected multiplier. The player reserves one estimated flight
 at both edges and skips only if the remaining gap still meets the threshold.
 Faithful mode never skips. Select a gap on the bounce chart to expand it.
 
+## What-if simulator
+
+Choose a payload direction or an inferred exchange response. Compare two
+scenarios with the same payload size. Try 1 MiB, 20 ms RTT, 65,536 B receive
+window, 100 Mbps and 2,000 ms server delay, then try the 10× link preset.
+Change one factor at a time to see which change saves the most time.
+
+The browser models one small request and a fresh TCP response on an established
+connection. Flights double until limited by the receive window or link. The
+loss estimate assumes independent segment losses, geometric retries and one
+extra RTT per affected flight. It omits congestion backoff, timeout behavior,
+handshake costs and competing traffic. Retransmissions do not establish a
+loss probability. Stream totals model a single transfer, even for multiplexed
+traffic. Reset restores capture inputs and labeled defaults.
+
 ## TCP time and throughput
 
 Select a stream and click **Inspect longest** in a time category to select
