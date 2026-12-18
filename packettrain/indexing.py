@@ -279,11 +279,12 @@ def activity_rows(path):
     """Indexed flow lifetimes without invoking TShark or decoding payload."""
     with _connect(path) as connection:
         rows = connection.execute(
-            "SELECT id,left_addr,right_addr,first_ts_ns,last_ts_ns,payload_bytes,client_is_left,packets FROM flows"
+            "SELECT id,left_addr,right_addr,first_ts_ns,last_ts_ns,payload_bytes,client_is_left,packets,left_port,right_port FROM flows"
         ).fetchall()
     return [{"id":i,"client":a if left else b,"server":b if left else a,
+             "server_port":bp if left else ap,
              "first_ts":start/1e9,"last_ts":end/1e9,"bytes":size,"packets":count}
-            for i,a,b,start,end,size,left,count in rows]
+            for i,a,b,start,end,size,left,count,ap,bp in rows]
 
 
 def ranking_counts(path):

@@ -23,6 +23,7 @@ from packettrain.decode import (decimal, flag_bits, flag_set, num, parse_rows,
 from packettrain.https import analyze_https
 from packettrain.cross_capture import activity_timeline, compare_streams, match_summary
 from packettrain.correlation import shortlist
+from packettrain.waterfall import waterfall
 from packettrain.http_objects import (extract_http_objects, ExportsBusy,
                                          MAX_HTTP_EXPORT_BYTES)
 from packettrain.payload import (CONVERSATION_PREVIEW_BYTES, MAX_CONVERSATION_PAGE_BYTES,
@@ -76,10 +77,17 @@ def topology_data():
     return jsonify(topology_from_pairs(indexing.topology_pairs(path, int(raw))))
 
 
-@app.get("/api/activity")
-def activity():
+@app.get("/api/waterfall", defaults={"is_waterfall": True})
+@app.get("/api/activity", defaults={"is_waterfall": False})
+def activity(is_waterfall=False):
     path = capture_path(request.args.get("file", ""))
-    client_filter = request.args.get("client") or None
+    if is_waterfall:
+        try:
+            stream = int(request.args["stream"])
+            start = float(request.args.get("start", 0))
+            end = float(request.args["end"]) if "end" in request.args else None
+        except ValueError:
+            abort(400, "Invalid stream or interval")
     if indexing.supported(path):
         state = indexing.request_index(path)
         if state["state"] != "ready":
@@ -94,7 +102,14 @@ def activity():
             bounds = times.setdefault(p["stream"], [t,t])
             bounds[0],bounds[1] = min(bounds[0],t),max(bounds[1],t)
         rows = [{**r,"first_ts":times[r["id"]][0],"last_ts":times[r["id"]][1]} for r in summaries]
-    return jsonify(activity_timeline(rows,client_filter))
+    if is_waterfall:
+        try:
+            return jsonify(waterfall(rows, stream, start, end, request.args.get("scope", "server")))
+        except KeyError:
+            abort(404, "TCP stream not found")
+        except ValueError as exc:
+            abort(400, str(exc))
+    return jsonify(activity_timeline(rows, request.args.get("client") or None))
 
 
 def _comparison_packets(path, selected):
