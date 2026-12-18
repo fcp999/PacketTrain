@@ -49,14 +49,15 @@ assert.deepEqual(frames({}),[1]);
 
 @pytest.mark.skipif(not shutil.which("node") or not shutil.which("tshark"),
                     reason="requires Node.js and TShark")
-def test_original_frame_filters_in_tshark():
+def test_original_frame_filters_in_tshark(tmp_path):
     import json
     import re
     from packettrain.accounting import stream_detail
     from packettrain.decode import read_capture
 
     root = Path(__file__).resolve().parents[1]
-    capture = root / "tests" / "fixtures" / "tcp_edge_cases.pcap"
+    capture = tmp_path / "tcp_edge_cases.pcap"
+    shutil.copyfile(root / "tests" / "fixtures" / capture.name, capture)
     packets = read_capture(capture)
     stream = packets[0]["stream"]
     data = stream_detail(packets, stream)
