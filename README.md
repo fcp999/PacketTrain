@@ -14,11 +14,28 @@ connections. Each label includes its evidence and confidence. A bulk download
 pattern does not prove a file transfer; encrypted video or another large
 response can look similar. The classifier does not inspect payload contents.
 
-Local-origin packets leave the capture endpoint at their captured timestamp.
-Far-origin packets leave the remote endpoint at timestamp minus estimated
-one-way time, then reach the capture endpoint at the captured timestamp.
-The one-way estimate is RTT/2. It assumes roughly symmetric paths and does not
-claim to measure actual one-way delay.
+## Capture timing
+
+The center of each packet crosses the vertical capture line at its timestamp
+relative to the first packet in this stream. **Step capture** moves in capture
+order, including records that share a timestamp. Δ is measured from the previous
+record in this stream. Selecting a packet also positions it at the line.
+
+For a matched handshake, the SYN to SYN-ACK gap bounds the round trip from
+the capture point to the server. The SYN-ACK to ACK gap bounds the round trip
+to the client. Auto divides the estimated one-way flight in proportion to
+these gaps. For example, 20 ms followed by 1 ms puts the line 1/21 of the
+way from the client. The line represents a fraction of delay, not distance.
+Both gaps can include processing. Exact location and one-way delays remain
+unknown.
+
+Animation RTT is limited to the sum of the two gaps so replies cannot precede
+their triggering handshake packets. If RTT is unavailable that sum supplies
+the playback estimate. Manual side preferences stay within the same bounds.
+Without a matched handshake the model uses the selected or inferred endpoint
+and needs an RTT. The bounce chart uses the same timing when available.
+These constraints apply to the handshake. Variable delays later in the
+connection can still differ from the fixed estimate.
 
 ## HTTPS / TLS view
 
@@ -390,9 +407,8 @@ Use the **↑** control on any analysis panel or individual graph to move it dir
 
 ## Reading the visualization
 
-- Local dot launch times use captured timestamps. Incoming dots arrive at the
-  capture endpoint at their captured timestamps; their remote launch is
-  estimated by subtracting RTT/2.
+- Each dot crosses the capture line at its trace time. See Capture timing
+  above for the handshake bounds and fallback behavior.
 - **Auto** targets two seconds per one-way crossing using the RTT override
   when set, otherwise the stream estimate. At 20 ms RTT, the 10 ms flight
   takes two seconds at 1/6.67× on the teaching clock. Manual speed stays
