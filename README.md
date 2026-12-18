@@ -186,6 +186,30 @@ uses stream metadata and boundary frames, not a capture checksum. JSON
 contains the filename, stream identifiers and notes. Bookmarks stay in local
 browser storage unless exported. Exit the lesson to switch streams.
 
+## Dependency waterfall
+
+Choose a client-to-server payload wait or the full TCP stream. The selector
+lists the 100 longest positive gaps from the last client payload to the next
+server payload, skipping flagged retransmissions. Select **From server**
+to investigate possible downstream calls, **From client** to see parallel
+client connections, or **Both**. Build the waterfall and open a row in a
+new tab to inspect its packets. **Inspect interval** selects the original
+interval on the conversation charts.
+
+The waterfall clips TCP lifetimes to the interval and counts overlapping
+time only once. Parallel time requires at least two matching lifetimes.
+The amber bar marks the longest gap without any matching lifetime.
+Metrics cover all matches. At most 100 rows are displayed, prioritizing
+connections starting in the interval and then longer overlaps. Single
+records are markers with zero duration. Indexed captures use manifest
+metadata without a TShark pass. Other captures use the activity reader.
+
+Client and server roles can be inferred, particularly in partial traces.
+A shared address can represent many users or services. Connection lifetimes
+include idle time. TLS handshakes, pooled connections, multiplexing and
+missing traffic limit what timing alone can tell you. Overlap cannot
+establish which request triggered another or measure backend processing time.
+
 ## Compare captures
 
 1. Load a stream in capture A and choose a second file under **Compare captures**.
