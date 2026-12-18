@@ -135,3 +135,29 @@ def test_ranking_uses_manifest_without_extracting_flows(indexed, monkeypatch):
     monkeypatch.setattr(indexing, "extracted_flow", None)
     response = app.app.test_client().get("/api/index", query_string={"file": indexed.name})
     assert response.get_json()["ranking"] == rank_streams(summaries, counts)
+
+
+def test_dual_capture_finds_peer_and_keeps_source_frames(indexed, monkeypatch):
+    import app
+    from packettrain import config
+
+    peer = indexed.with_name("peer.pcap")
+    shutil.copyfile(indexed, peer)
+    monkeypatch.setattr(config, "PCAP_DIR", indexed.parent)
+    client = app.app.test_client()
+    query = {"file": indexed.name, "stream": "1", "other": peer.name}
+    for _ in range(300):
+        r = client.get("/api/compare", query_string={**query, "search": "1"})
+        if r.status_code != 202:
+            break
+        time.sleep(0.02)
+    assert r.status_code == 200, r.data
+    assert r.get_json()["candidates"][0]["id"] == 1
+    r = client.get("/api/compare", query_string={**query, "other_stream": "1"})
+    assert r.status_code == 200, r.data
+    data = r.get_json()
+    assert data["compatibility"] == "correlated"
+    assert data["coverage"]["out"]["shared"] == 300
+    assert data["retries"]["rows"][0]["a"] == [12, 17]
+    assert data["retries"]["rows"][0]["b"] == [12, 17]
+    assert data["samples"][0]["frame_a"] == 7

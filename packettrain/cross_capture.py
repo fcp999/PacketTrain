@@ -1,5 +1,6 @@
 """Capture-wide lifetimes and selected-stream comparison."""
-from collections import Counter, defaultdict
+from collections import defaultdict
+from .correlation import compatibility, correlate
 from statistics import median
 
 
@@ -38,7 +39,7 @@ def _transport_tuple(packets):
     return None
 
 
-def compare_streams(a,b,clock_offset_ms=None):
+def _pair(a, b):
     aa,bb=defaultdict(list),defaultdict(list)
     for p in a: aa[packet_signature(p)].append(p)
     for p in b: bb[packet_signature(p)].append(p)
@@ -49,7 +50,30 @@ def compare_streams(a,b,clock_offset_ms=None):
         if len(left)==len(right)==1:
             unique.append((left[0],right[0]))
     unique.sort(key=lambda x:x[0]["ts"])
-    samples=[(q["ts"]-p["ts"])*1000 for p,q in unique]
+    return aa, bb, unique
+
+
+def _oriented(a, b):
+    aa, bb, pairs = _pair(a, b)
+    if not any(p.get("syn") for p in b) and compatibility(a, b, pairs) != "correlated":
+        # Midstream capture B can begin with the opposite sender.
+        flipped = [dict(p, direction="out" if p["direction"] == "in" else "in") for p in b]
+        alt_a, alt_b, reverse = _pair(a, flipped)
+        if len(reverse) > len(pairs) and compatibility(a, flipped, reverse) == "correlated":
+            return flipped, alt_a, alt_b, reverse, True
+    return b, aa, bb, pairs, False
+
+
+def match_summary(a, b):
+    b, _, _, pairs, flipped = _oriented(a, b)
+    return {"status": compatibility(a, b, pairs), "matches": len(pairs),
+            "reoriented": flipped}
+
+
+def compare_streams(a, b, clock_offset_ms=None, near="out"):
+    b, aa, bb, unique, flipped = _oriented(a, b)
+    analysis = correlate(a, b, unique, clock_offset_ms, near)
+    analysis["reoriented"] = flipped
     results=[]
     for direction in ("out","in"):
         pairs=[(p,q) for p,q in unique if p["direction"]==direction]
@@ -72,7 +96,7 @@ def compare_streams(a,b,clock_offset_ms=None):
         changed = [key for key in tuple_a if tuple_a[key] != tuple_b[key]]
         if not changed:
             classification = "same_transport_tuple"
-        elif len(unique) >= 3 and matched_both:
+        elif len(unique) >= 3 and matched_both and analysis["compatibility"] == "correlated":
             classification = "address_or_port_translation_compatible"
         else:
             classification = "insufficient_matching_evidence"
@@ -84,7 +108,7 @@ def compare_streams(a,b,clock_offset_ms=None):
                        "compatible with NAT, load balancing, or transparent proxying. "
                        "Capture provenance and topology are required to attribute the transformation."),
     })
-    return {"directions":results,"unique_matches":len(unique),
+    return {**analysis, "directions":results,"unique_matches":len(unique),
             "ambiguous_signatures":sum(1 for k,v in aa.items() if k in bb and (len(v)!=1 or len(bb[k])!=1)),
             "examples":[{"frame_a":p["frame"],"frame_b":q["frame"],"direction":p["direction"],
                          "delta_ms":round((q["ts"]-p["ts"])*1000,3)} for p,q in unique[:100]],

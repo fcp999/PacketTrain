@@ -152,14 +152,47 @@ or proof of fault location. Exchange fingerprints group approximate request/resp
 byte sizes (25% logarithmic buckets), not actual operation names. Capture-wide
 activity uses flow lifetimes on a common capture clock, with a client filter and
 clickable flow bars. Indexed Ethernet PCAPs use the flow manifest without TShark.
-Compare captures accepts two explicitly selected streams, matches unique TCP
-sequence/ACK/length/flags signatures and reports unmatched records and signed
-timestamp deltas. Supply an independently known B-minus-A clock offset optionally.
-When at least three unique signatures match in both directions but endpoint
-tuples differ, the comparison reports address/port translation compatibility;
-this does not prove NAT and can also reflect load balancing or proxying.
-It does not prove loss, payload identity, causality or one-way delay. Large
-nonindexed captures remain subject to MAX_PACKETS.
+
+## Compare captures
+
+1. Load a stream in capture A and choose a second file under **Compare captures**.
+2. Select which endpoint is nearer A. Choose **Find matching streams** or
+   enter a B stream ID directly. Search ranks eligible streams by endpoints,
+   payload volume and duration, then checks up to five using raw TCP evidence.
+   When several streams look alike, try another B stream manually.
+3. Compare the candidate. Select a point on the directional timing graph
+   to locate its pair in the four-column ladder. Select an A frame to inspect
+   it locally or a B frame to open the peer stream in a new tab.
+
+Matching uses unique direction, raw sequence and ACK numbers, length and
+flags. A midstream B capture may be reoriented when reverse signatures provide
+stronger evidence. Packet correlation requires bidirectional matches and
+either three independent header matches with SYN or ACK evidence or both
+handshake legs. Conflicting handshake sequences, consistently conflicting
+TCP timestamps or insufficient matches lead to a behavior-only comparison.
+Independent connections to the same TLS service can resemble proxy legs.
+Neither proxying nor NAT can be established from these indicators alone.
+
+Sequence coverage merges overlapping payload ranges and tolerates different
+segment sizes. It compares sequence space without verifying payload contents.
+Conflicting wrap anchors suppress byte comparisons. Up to 20 missing pieces
+per side and direction are listed. Repeated raw ranges are shown separately
+(up to 100 groups), with unique TCP timestamp matches when available. Verify
+capture completeness, offload and timing before attributing missing data to
+loss. Ambiguous signatures never contribute to the timing graph.
+
+**Clock alignment.** Supply a known constant B-minus-A offset in milliseconds
+when available. Otherwise, at least three exact pairs per direction and
+consistent bounds are needed for automatic alignment. Forward deltas bound
+the offset from above, reverse deltas from below. The midpoint assumes
+symmetric minimum transit times. The estimate may be biased by asymmetric
+paths, buffering or incorrect capture order. With 12 or more samples per
+direction, the first and last quartiles must be separated by at least ten
+seconds to estimate drift. Trends must agree within 20 ppm and each be
+within 500 ppm. Shared delay trends can look like drift. Manual offsets
+disable drift correction. When alignment fails, the graph displays raw
+signed B-minus-A deltas. The ladder is schematic and sampled independently
+in each direction. The capture size limits still apply.
 
 ## Run with Docker
 

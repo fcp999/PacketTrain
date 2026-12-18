@@ -21,7 +21,8 @@ from packettrain.config import EXTENSIONS, FIELDS, MAX_BYTES, MAX_PACKETS, captu
 from packettrain.decode import (decimal, flag_bits, flag_set, num, parse_rows,
                                read_capture, read_capture_with_follow, slicing_report)
 from packettrain.https import analyze_https
-from packettrain.cross_capture import activity_timeline, compare_streams
+from packettrain.cross_capture import activity_timeline, compare_streams, match_summary
+from packettrain.correlation import shortlist
 from packettrain.http_objects import (extract_http_objects, ExportsBusy,
                                          MAX_HTTP_EXPORT_BYTES)
 from packettrain.payload import (CONVERSATION_PREVIEW_BYTES, MAX_CONVERSATION_PAGE_BYTES,
@@ -108,6 +109,10 @@ def _comparison_packets(path, selected):
             p["stream"] = selected
     else:
         packets = [p for p in read_capture(path) if p["stream"] == selected]
+    return _orient_packets(packets)
+
+
+def _orient_packets(packets):
     if not packets:
         abort(404, "Comparison stream not found")
     client, _, _ = endpoints(packets)
@@ -116,11 +121,39 @@ def _comparison_packets(path, selected):
     return packets
 
 
+def _candidates(paths, stream):
+    source = _comparison_packets(paths[0], stream)
+    summary = summarize(source)[0]
+    other = paths[1]
+    indexed = indexing.supported(other) and indexing.is_ready(other)
+    if indexed:
+        summaries = indexing.stream_summaries(other)
+    else:
+        packets = read_capture(other)
+        summaries = summarize(packets)
+        groups = {}
+        for p in packets:
+            groups.setdefault(p["stream"], []).append(p)
+    eligible = [s for s in summaries if s["packets"] <= MAX_PACKETS and
+                (paths[0] != other or s["id"] != stream)]
+    candidates = []
+    for row in shortlist(summary, eligible):
+        records = (_comparison_packets(other, row["id"]) if indexed else
+                   _orient_packets(groups[row["id"]]))
+        candidates.append({**row, **match_summary(source, records)})
+    candidates.sort(key=lambda c: (c["status"] != "correlated", -c["matches"]))
+    return jsonify({"candidates": candidates, "total": len(summaries), "eligible": len(eligible)})
+
+
 @app.get("/api/compare")
 def compare():
     paths = [capture_path(request.args.get(k,"")) for k in ("file","other")]
     raw = [request.args.get(k,"") for k in ("stream","other_stream")]
-    if any(not re.fullmatch(r"\d{1,8}", v) for v in raw):
+    search = request.args.get("search") == "1"
+    near = request.args.get("near", "out")
+    if near not in ("out", "in"):
+        abort(400, "Invalid capture order")
+    if any(not re.fullmatch(r"\d{1,8}", v) for v in (raw[:1] if search else raw)):
         abort(400,"Invalid comparison stream")
     offset = request.args.get("clock_offset_ms")
     try:
@@ -135,7 +168,11 @@ def compare():
                 state = indexing.request_index(path)
                 if state["state"] != "ready":
                     return jsonify(state), (202 if state["state"]=="indexing" else 422)
-        return jsonify(compare_streams(*[_comparison_packets(p,int(s)) for p,s in zip(paths,raw)],offset))
+        if search:
+            return _candidates(paths, int(raw[0]))
+        if paths[0] == paths[1] and int(raw[0]) == int(raw[1]):
+            abort(400, "Choose another capture or a different stream.")
+        return jsonify(compare_streams(*[_comparison_packets(p,int(s)) for p,s in zip(paths,raw)],offset,near))
     except KeyError:
         abort(404,"Comparison stream not found")
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:

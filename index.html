@@ -48,8 +48,19 @@
 #rankingCard button,#recoveryCard button{font-size:12px;padding:5px 9px;margin:2px}
 #rankingRows .current{background:#23424b}
 #rankingRows strong{color:#a9e85a}
+#compareOutput{overflow-wrap:anywhere}
+#compareOutput .table-wrap{margin:10px 0}
+#compareOutput button,#compareOutput a{display:inline-block;margin:3px;padding:5px 8px;font-size:12px}
+#compareOutput a{color:#9de4f1;text-decoration:underline}
+#compareOutput h3{margin:20px 0 5px;color:#c7e6ec}
+#compareOutput summary{padding:7px;cursor:pointer;color:#ffc886}
+.cmpCandidate{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:5px;border-bottom:1px solid #29404c}
+.cmpPlot{height:315px}
+.cmpLadder{overflow:auto;background:#0c1b24;border-radius:10px;margin:10px 0}
+.cmpLadder svg{display:block;width:100%;min-width:760px}
+.cmpLadder text{paint-order:stroke;stroke:#0c1b24;stroke-width:4px}
 </style></head><body><main>
-<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.18.0</div></div></header>
+<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.19.0</div></div></header>
 <section class="toolbar"><label>Capture from /pcaps<select id="file"></select></label><button id="refresh">↻ Refresh files</button><label class="streams">TCP stream<select id="stream"></select></label><div class="stream-nav"><button id="prevStream" type="button" title="Previous TCP stream" aria-label="Previous TCP stream">‹</button><button id="nextStream" type="button" title="Next TCP stream" aria-label="Next TCP stream">›</button><button id="load">Load flow</button></div><button id="resetPanels" type="button" title="Restore original panel positions" disabled>Reset layout</button><label>Capture point<select id="side"><option value="auto">Auto-detect</option><option value="client">Near client</option><option value="server">Near server</option></select></label><label>RTT override (ms)<input id="rttOverride" type="number" min="0.001" step="0.1" placeholder="Measured RTT" style="width:140px"></label></section>
 <div id="status" class="status">Choose a capture to begin.</div><div id="priorityPanels" aria-label="Promoted analysis panels"></div>
 <section class="card" id="rankingCard" hidden><h2>Capture priorities</h2>
@@ -79,7 +90,9 @@
 <section class="card" id="diagnosisCard" hidden><h2>Evidence-based diagnosis</h2><div id="diagnosisRows"></div><p class="hint small" id="diagnosisLimit"></p></section>
 <section class="card" id="exchangeFingerprintCard" hidden><h2>Encrypted exchange fingerprints</h2><p class="hint small">Approximate size groups, not application identities. Select a group to inspect its first exchange.</p><div class="table-wrap"><table class="packet-table"><thead><tr><th>Count</th><th>Client B</th><th>Server B</th><th>Median wait</th><th>Max wait</th></tr></thead><tbody id="exchangeFingerprintRows"></tbody></table></div></section>
 <section class="card" id="activityCard"><h2>Capture-wide activity</h2><div class="controls"><label><input type="checkbox" id="activityClient" checked>Selected client only</label><button id="loadActivity">Load timeline</button></div><div id="activityNote" class="hint small"></div><div id="activityPlot"></div></section>
-<section class="card" id="compareCard"><h2>Compare captures</h2><div class="controls"><label>Capture B <select id="compareFile"></select></label><label>Stream B <input id="compareStream" type="number" min="0" step="1" value="0"></label><label>Clock B − A (ms, optional) <input id="compareOffset" type="number" step="any" placeholder="Unknown"></label><button id="runCompare">Compare selected flow</button></div><div id="compareOutput" class="small"></div></section>
+<section class="card" id="compareCard"><h2>Compare captures</h2><div class="controls"><label>Capture B <select id="compareFile"></select></label><button id="findPeer">Find matching streams</button>
+<label>Capture A is nearer <select id="compareNear"><option value="out">Client</option><option value="in">Server</option></select></label>
+<label>Stream B <input id="compareStream" type="number" min="0" step="1" value="0"></label><label>Clock B − A (ms, optional) <input id="compareOffset" type="number" step="any" placeholder="Unknown"></label><button id="runCompare">Compare selected flow</button></div><div id="compareOutput" class="small"></div></section>
 <section class="card slicing-card" id="slicingCard" hidden><div class="tag" id="slicingTag"></div><h2>Capture slicing detected</h2><p id="slicingDetail"></p><p class="small" id="slicingAdvice"></p></section>
 <section class="card pos-card" id="positionCard" hidden><div class="tag" id="positionTag"></div><h2>Capture position</h2><p id="positionSide"></p><ul id="positionEvidence"></ul><p class="small hint" id="positionLimit"></p></section>
 <section class="card phase-card" id="phaseCard" hidden><h2>Behaviour phases</h2><div class="hint small" id="phaseMeta"></div><div class="table-wrap"><table class="packet-table"><thead><tr><th>#</th><th>Phase</th><th>Start</th><th>Duration</th><th>Records</th><th>Evidence</th></tr></thead><tbody id="phaseRows"></tbody></table></div><p class="small hint" id="phaseLimit"></p></section>
@@ -381,10 +394,15 @@ function showDiagnostics(d, groups){
  }
 }
 let workspaceRequest=0,comparisonRequest=0;
-function resetComparison(){comparisonRequest++;$('compareOutput').replaceChildren();$('runCompare').disabled=false;}
+function resetComparison(){
+ comparisonRequest++;
+ const chart=$('compareOutput').querySelector('.cmpPlot');
+ if(chart?.data&&window.Plotly)Plotly.purge(chart);
+ $('compareOutput').replaceChildren();$('findPeer').disabled=$('runCompare').disabled=false;
+}
 function resetWorkspaceExtras(){
  $('triageCard').hidden=true;$('recoveryCard').hidden=true;showRanking(null);
- workspaceRequest++;comparisonRequest++;$('activityNote').textContent='';$('compareOutput').replaceChildren();
+ workspaceRequest++;resetComparison();if(typeof choosePeer==="function")choosePeer();$('activityNote').textContent='';
  if(window.Plotly&&$('activityPlot').data)Plotly.purge($('activityPlot'));
  $('activityPlot').style.removeProperty('height');
  $('loadActivity').disabled=false;$('runCompare').disabled=false;
@@ -416,27 +434,6 @@ $('loadActivity').onclick=async()=>{
   if(!valid())return;el.removeAllListeners?.('plotly_click');el.on('plotly_click',e=>{const id=String(e.points[0].customdata);if([...$('stream').options].some(o=>o.value===id)){$('stream').value=id;loadSelectedFlow()}});
  }catch(e){if(valid())$('activityNote').textContent=e.message}finally{if(valid())$('loadActivity').disabled=false}
 };
-function syncCompareOptions(){
- const selected=$('compareFile').value;
- $('compareFile').replaceChildren(...[...$('file').options].map(o=>new Option(o.textContent,o.value)));
- if([...$('compareFile').options].some(o=>o.value===selected))$('compareFile').value=selected;
-}
-new MutationObserver(syncCompareOptions).observe($('file'),{childList:true});
-$('runCompare').onclick=async()=>{
- const file=$('file').value,stream=$('stream').value,other=$('compareFile').value,other_stream=$('compareStream').value;
- if(!file||stream===''||!other||other_stream==='')return;
- const token=++comparisonRequest,valid=()=>token===comparisonRequest&&file===$('file').value&&stream===$('stream').value;
- const box=$('compareOutput');box.textContent='Comparing packet signatures…';$('runCompare').disabled=true;
- try{
-  const d=await workspaceApi(BASE+'/api/compare?'+new URLSearchParams({file,stream,other,other_stream,clock_offset_ms:$('compareOffset').value}),valid);if(!d||!valid())return;
-  box.replaceChildren();const line=t=>{const el=document.createElement('p');el.textContent=t;box.append(el)};
-  line(d.unique_matches+' unique matches · '+d.ambiguous_signatures+' ambiguous signatures excluded');
-  for(const x of d.directions)line((x.direction==='out'?'Client → server':'Server → client')+': '+x.unique_matches+' matches, '+x.only_a_records+' A-only / '+x.only_b_records+' B-only; median signed B−A '+(x.median_timestamp_delta_ms??'unknown')+' ms'+(x.median_corrected_delta_ms==null?'':' · corrected '+x.median_corrected_delta_ms+' ms'));
-  line(d.basis);
-  const pre=document.createElement('pre');pre.textContent=d.examples.map(x=>'A frame '+x.frame_a+' ↔ B frame '+x.frame_b+' · '+x.direction+' · '+x.delta_ms+' ms').join('\n');box.append(pre)
- }catch(e){if(valid())box.textContent=e.message}finally{if(valid())$('runCompare').disabled=false}
-};
-
 function showHttps(t){
   $('httpsCard').hidden=!t; if(!t)return;
   const ms=x=>(x===null||x===undefined)?'not observed':`${x.toFixed(2)} ms`;
@@ -675,8 +672,18 @@ function options(select,items,fmt,value){select.replaceChildren();for(const item
 async function refresh(autoLoad=true){let previous=$('file').value||new URLSearchParams(location.search).get('file')||'';try{let d=await api(BASE+'/api/files');options($('file'),d.files,x=>`${x.name} · ${(x.bytes/1048576).toFixed(1)} MiB`,x=>x.name);$('file').value=previous;if(!$('file').value&&d.files.length)$('file').selectedIndex=0;await streams(autoLoad);if(!flow)status(d.files.length?`${d.files.length} capture(s) found in ${d.directory}`:`No captures found in ${d.directory}${d.error?' ('+d.error+')':''}`)}catch(e){status(e.message,true)}}
 function installCombined(d){resetHttpObjects();updateStreamNav();flow=d.flow;if(!flow)return;expandedGaps={};clearSelection();$('rangeNote').textContent='Full conversation';
  for(const row of $('rankingRows').rows)row.classList.toggle('current',row.dataset.stream===String(flow.summary.id));
- userSetSpeed=false;build();if(d.payload){const request=payloadState.request+1;payloadState={frame:null,data:d.payload,view:payloadState.view,loading:false,request};$('payloadCard').hidden=false;showPayload(d.payload)}}
-async function streams(autoLoad=true){const request=++streamRequest,file=$('file').value;flow=null;stop();showPattern(null);showHttps(null);showTransactions(null);showDiagnostics(null,[]);resetWorkspaceExtras();showSlicing(null);showPosition(null);showPhases(null);showSymptoms(null);showFingerprint(null);$('bounceCard').hidden=true;clearGraphs();clearSelection();rowIndex.clear();phaseRows=[];bounceArrows=[];setGraphsVisible(false);clearPayload();$('play').disabled=true;$('step').disabled=true;$('stream').replaceChildren();if(!file)return;try{status('Preparing capture index…');let indexed=await waitForIndex(file),d;if(request!==streamRequest)return;indexedFile=indexed?file:null;if(indexed){d=indexed;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;const requestedStream=new URLSearchParams(location.search).get('stream');if(requestedStream!==null&&[...$('stream').options].some(o=>o.value===requestedStream))$('stream').value=requestedStream;if(autoLoad&&d.streams.length){status('Extracting and analyzing selected flow…');d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent($('stream').value)}&include_streams=0`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · indexed extraction`)}else status(`${indexed.streams.length} indexed TCP streams in ${file}`)}else{status(autoLoad?'Analyzing capture in one TShark pass…':'Reading TCP streams…');d=await api(BASE+(autoLoad?'/api/bootstrap?file=':'/api/streams?file=')+encodeURIComponent(file));if(request!==streamRequest)return;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;if(autoLoad&&d.flow){$('stream').value=String(d.flow.summary.id);installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · one TShark pass`)}else status(`${d.streams.length} TCP streams in ${file}`)}}catch(e){status(e.message,true)}}
+ userSetSpeed=false;build();if(d.payload){const request=payloadState.request+1;payloadState={frame:null,data:d.payload,view:payloadState.view,loading:false,request};$('payloadCard').hidden=false;showPayload(d.payload)}
+ const frame=Number(new URLSearchParams(location.search).get('frame'));
+ if(frame&&linkedStream($('file').value)===String(flow.summary.id)){
+  const p=flow.packets.find(p=>p.frame===frame);
+  if(p){selectPacket(p);$('packetDetailCard').scrollIntoView({block:'center'})}
+ }
+}
+function linkedStream(file){
+ const q=new URLSearchParams(location.search);
+ return q.get('file')===file&&/^\d{1,8}$/.test(q.get('stream'))?q.get('stream'):null;
+}
+async function streams(autoLoad=true){const request=++streamRequest,file=$('file').value;flow=null;stop();showPattern(null);showHttps(null);showTransactions(null);showDiagnostics(null,[]);resetWorkspaceExtras();showSlicing(null);showPosition(null);showPhases(null);showSymptoms(null);showFingerprint(null);$('bounceCard').hidden=true;clearGraphs();clearSelection();rowIndex.clear();phaseRows=[];bounceArrows=[];setGraphsVisible(false);clearPayload();$('play').disabled=true;$('step').disabled=true;$('stream').replaceChildren();if(!file)return;try{status('Preparing capture index…');let indexed=await waitForIndex(file),d;if(request!==streamRequest)return;indexedFile=indexed?file:null;if(indexed){d=indexed;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;const requestedStream=linkedStream(file);if(requestedStream!==null&&[...$('stream').options].some(o=>o.value===requestedStream))$('stream').value=requestedStream;if(autoLoad&&d.streams.length){status('Extracting and analyzing selected flow…');d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent($('stream').value)}&include_streams=0`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · indexed extraction`)}else status(`${indexed.streams.length} indexed TCP streams in ${file}`)}else{status(autoLoad?'Analyzing capture in one TShark pass…':'Reading TCP streams…');d=await api(BASE+(autoLoad?'/api/bootstrap?file=':'/api/streams?file=')+encodeURIComponent(file)+(autoLoad&&linkedStream(file)?'&stream='+linkedStream(file):''));if(request!==streamRequest)return;showRanking(d);options($('stream'),d.streams,x=>`${x.id} · ${x.pattern} · ${x.client}:${x.client_port} → ${x.server}:${x.server_port} · ${x.packets} records`,x=>x.id);if(d.streams.length)$('stream').selectedIndex=0;if(autoLoad&&d.flow){$('stream').value=String(d.flow.summary.id);installCombined(d);if(captureSide!=='unknown')status(`Loaded stream ${d.flow.summary.id}: ${d.flow.packets.length} packets · one TShark pass`)}else status(`${d.streams.length} TCP streams in ${file}`)}}catch(e){status(e.message,true)}}
 function flags(p){return [p.syn?'SYN':'',p.ack_flag?'ACK':'',p.fin?'FIN':'',p.rst?'RST':'',p.psh?'PSH':'',p.retrans?'RETRANS':'',p.dup_ack?'DUP ACK':'',p.sack?'SACK':''].filter(Boolean).join(' ')||'TCP'}
 function selectPacket(p){if(!p)return;stop();setTime(Math.max(timeStart,p.time_ms-(isLocal(p)?0:travel)));setSelection(p.frame);detail(p);}
 function detail(p){$('detail').textContent=`Frame ${p.frame} · ${p.time_ms.toFixed(3)} ms\n${p.src}:${p.sport} → ${p.dst}:${p.dport}\n${flags(p)} · payload ${p.length} B · frame ${p.frame_length} B\nSEQ ${p.seq} · ACK ${p.ack} · window ${p.window}${p.ack_rtt_ms?' · ACK RTT '+p.ack_rtt_ms.toFixed(2)+' ms':''}`;$('detail').style.whiteSpace='pre-line';loadPayload(p.frame)}
@@ -983,4 +990,5 @@ $('play').onclick=()=>{
 $('step').onclick=()=>{stop();let next=events.filter(e=>e.start>clock+0.0001).sort((a,b)=>a.start-b.start)[0];setTime(next?next.start:duration);if(next)detail(next.p)};
 $('scrub').oninput=e=>{stop();setTime(e.target.value)};$('pmode').onchange=loadPlayback;$('speed').oninput=()=>{userSetSpeed=true;updateSpeedLabel()};$('speed').onchange=loadPlayback;$('speedReset').onclick=()=>{userSetSpeed=false;applyAutoSpeed(effectiveRtt());loadPlayback()};updateSpeedLabel();async function loadSelectedFlow(){resetComparison();resetHttpObjects();updateStreamNav();const request=++streamRequest;let file=$('file').value,stream=$('stream').value;if(!file||stream==='')return;stop();try{status('Analyzing flow and payload in one TShark pass…');const d=await api(BASE+`/api/bootstrap?file=${encodeURIComponent(file)}&stream=${encodeURIComponent(stream)}${indexedFile===file?'&include_streams=0':''}`);if(request!==streamRequest)return;installCombined(d);if(captureSide!=='unknown'&&(Number($('rttOverride').value)>0||flow.rtt_ms))status(`Loaded stream ${stream}: ${flow.packets.length} packets · ${d.indexed?'indexed extraction':'one TShark pass'}`)}catch(e){status(e.message,true)}}
 $('fullConversation').onclick=()=>{clearSelection();$('rangeNote').textContent='Full conversation';};$('refresh').onclick=()=>refresh(true);$('file').onchange=()=>streams(true);$('stream').onchange=()=>{updateStreamNav();loadSelectedFlow()};$('load').onclick=loadSelectedFlow;for(const id of ['rate','pshToggle','eventsToggle','side','rttOverride'])$(id).onchange=()=>{if(flow)build()};refresh(true);
-</script></body></html>
+</script>
+<script>document.write('<scr'+'ipt src="'+BASE+'/static/compare.js"><\/scr'+'ipt>')</script></body></html>
