@@ -59,8 +59,29 @@
 .cmpLadder{overflow:auto;background:#0c1b24;border-radius:10px;margin:10px 0}
 .cmpLadder svg{display:block;width:100%;min-width:760px}
 .cmpLadder text{paint-order:stroke;stroke:#0c1b24;stroke-width:4px}
+#simCard{margin-bottom:15px}
+#simCard summary{cursor:pointer;color:#9ccde9}
+#simCard input{box-sizing:border-box;min-width:0;width:100%;max-width:155px;text-align:right}
+#simCard input:invalid{border-color:#ff8585}
+#simWork{max-width:min(100%,380px)}
+#simCard .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.simLayout{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:20px;margin:10px 0}
+.simLayout>div{min-width:0}
+.simNumbers,.simResults{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.simNumbers th,.simNumbers td,.simResults td,.simResults th{padding:5px 4px;text-align:right;border-bottom:1px solid #29404c;overflow-wrap:anywhere}
+.simNumbers th:first-child,.simResults th{text-align:left;font-weight:500;color:#b7cdda}
+.simNumbers th:first-child{width:38%}
+.simResults td:first-of-type{width:56%}
+.simResults{margin:8px 0 14px}
+.simTrack{display:flex;background:#243946;height:20px;border-radius:4px;overflow:hidden}
+.simLegend{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;margin-top:10px}
+.simLegend span{border-left:4px solid;padding-left:5px}
+.simImpact{display:flex;justify-content:space-between;font-size:13px}
+.simHeadline{font-size:20px;color:#c8e7fa}
+#simError{color:#ffab92}
+#simError:empty{display:none}
 </style></head><body><main>
-<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.19.0</div></div></header>
+<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.20.0</div></div></header>
 <section class="toolbar"><label>Capture from /pcaps<select id="file"></select></label><button id="refresh">↻ Refresh files</button><label class="streams">TCP stream<select id="stream"></select></label><div class="stream-nav"><button id="prevStream" type="button" title="Previous TCP stream" aria-label="Previous TCP stream">‹</button><button id="nextStream" type="button" title="Next TCP stream" aria-label="Next TCP stream">›</button><button id="load">Load flow</button></div><button id="resetPanels" type="button" title="Restore original panel positions" disabled>Reset layout</button><label>Capture point<select id="side"><option value="auto">Auto-detect</option><option value="client">Near client</option><option value="server">Near server</option></select></label><label>RTT override (ms)<input id="rttOverride" type="number" min="0.001" step="0.1" placeholder="Measured RTT" style="width:140px"></label></section>
 <div id="status" class="status">Choose a capture to begin.</div><div id="priorityPanels" aria-label="Promoted analysis panels"></div>
 <section class="card" id="rankingCard" hidden><h2>Capture priorities</h2>
@@ -80,6 +101,29 @@
 <p class="hint small">A turn measures time between opposite payloads, including intervening ACKs. It can include network and endpoint delays. Same-direction gaps over 200 ms stay unclassified. Zero windows take priority.</p>
 <h3>Throughput by sender</h3><div id="limitRows"></div>
 <p class="hint small" id="modelBasis"></p>
+</section>
+<section class="card" id="simCard" hidden>
+<h2>What-if simulator</h2>
+<div class="controls">
+<label>Workload <select id="simWork"></select></label>
+<label>Payload (B) <input id="simBytes" type="number" min="1" max="1000000000000" step="1" required></label>
+<button id="simInspect" hidden>Inspect exchange</button><button id="simReset">Reset from stream</button>
+</div>
+<p id="simBasis"></p>
+<div class="simLayout">
+<div>
+<table class="simNumbers"><thead><tr><th>Setting</th><th>Baseline</th><th>Scenario</th></tr></thead><tbody id="simInputs"></tbody></table>
+<div class="controls" id="simPresets"><button data-key="rate">10× link</button><button data-key="rtt">Half RTT</button><button data-key="loss">1% loss</button><button data-key="server">Zero server delay</button></div>
+<button id="simCopy">Copy baseline to scenario</button>
+<p class="hint small" id="simAssumptions"></p>
+</div>
+<div><p role="alert" id="simError"></p><div id="simOutput" aria-live="polite"></div></div>
+</div>
+<details><summary>How the model works</summary>
+<p>Both columns model the same one-way payload after a small request on an established connection. Each includes one request RTT, server delay and a fresh initial sending window. No connection setup, TLS setup, application pauses or competing traffic.</p>
+<p>Flight capacity doubles until limited by the receiver or link. The link serializes TCP payload plus 40 B of IPv4 or 60 B of IPv6 and TCP headers per segment. Each full flight waits only for ACK time not covered by serialization. No final ACK wait.</p>
+<p>Independent data loss adds expected retry serialization and one RTT per affected flight in expectation. Congestion backoff, timeouts and ACK loss are omitted. Treat loss sensitivity as illustrative. The observed stream can include multiple transactions and idle time.</p>
+</details>
 </section>
 <section class="card" id="recoveryCard" hidden><h2>Retransmission forensics</h2>
 <p id="recoverySummary"></p>
@@ -106,7 +150,7 @@
 <section class="card payload-card" id="payloadCard" hidden><div class="payload-head"><div><h2>Payload</h2><div class="hint small" id="payloadMeta">Select a packet.</div></div><div class="payload-tools"><button class="iconbtn" id="conversationPayload" title="Return to the reassembled conversation payload">Conversation</button><button class="iconbtn" id="loadFullPayload" hidden>Load full payload</button><button type="button" class="iconbtn" id="extractHttpFiles" title="Recover complete HTTP response bodies from the selected TCP stream">↓ Extract HTTP files</button><div class="payload-tabs" id="payloadTabs"><button class="payload-tab on" data-view="ascii">ASCII</button><button class="payload-tab" data-view="hex">Hex</button><button class="payload-tab" data-view="http">HTTP</button><button class="payload-tab" data-view="decoded">Decoded</button></div><button class="iconbtn" id="copyAscii" title="Copy the ASCII payload to the clipboard">⧉ Copy ASCII</button><button class="iconbtn" id="copyHex" title="Copy the hex dump to the clipboard"># Copy hex</button><button class="iconbtn" id="copyRaw" title="Copy the raw bytes as hex">⎘ Copy raw</button></div></div><div class="payload-body"><pre class="payload-pre" id="payloadPre">No packet selected.</pre></div><div class="payload-meta" id="payloadNote"></div><div class="http-objects" id="httpObjects" hidden aria-live="polite"></div></section><section class="card" id="packetEventsCard" style="margin-top:15px"><h2>Packet events</h2><div class="table-wrap"><table class="packet-table"><thead><tr><th>Frame</th><th>Time</th><th>Direction</th><th>Flags / event</th><th>Seq</th><th>ACK</th><th>Payload</th><th>Window</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <footer>Mount the PCAP directory read-only. Refresh rescans filenames; Load flow rereads the chosen file.</footer></main>
 <!-- Plotly is loaded with an explicit base derived from the URL so it works whether the page is reached as /packettrain or /packettrain/ (a relative "static/..." would resolve to /static/... without the trailing slash and 404). -->
-<script>(function(){var b=location.pathname.replace(/\/$/,"").replace(/\/index\.html$/,"");document.write('<scr'+'ipt src="'+b+'/static/plotly.min.js"><\/scr'+'ipt>')})()</script>
+<script>(function(){var b=location.pathname.replace(/\/$/,"").replace(/\/index\.html$/,"");document.write('<scr'+'ipt src="'+b+'/static/simulator.js"><\/scr'+'ipt>');document.write('<scr'+'ipt src="'+b+'/static/plotly.min.js"><\/scr'+'ipt>')})()</script>
 <script>
 const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg';const BASE=location.pathname.replace(/\/$/,'').replace(/\/index\.html$/,'');
 document.getElementById("trafficMapLink").href=BASE+"/topology";let flow=null,indexedFile=null,streamRequest=0,clock=0,timer=null,events=[],duration=100,travel=100,timeStart=0,captureSide='unknown';
@@ -401,6 +445,7 @@ function resetComparison(){
  $('compareOutput').replaceChildren();$('findPeer').disabled=$('runCompare').disabled=false;
 }
 function resetWorkspaceExtras(){
+ if(typeof PacketTrainSim!=='undefined')PacketTrainSim.load(null);
  $('triageCard').hidden=true;$('recoveryCard').hidden=true;showRanking(null);
  workspaceRequest++;resetComparison();if(typeof choosePeer==="function")choosePeer();$('activityNote').textContent='';
  if(window.Plotly&&$('activityPlot').data)Plotly.purge($('activityPlot'));
@@ -855,7 +900,7 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  plot('gRtt',[{x:rttOut.map(p=>p[0]),y:rttOut.map(p=>p[1]),name:'client \u2192 server',mode:'markers',marker:{color:'#93D500',size:5}},{x:rttIn.map(p=>p[0]),y:rttIn.map(p=>p[1]),name:'server \u2192 client',mode:'markers',marker:{color:'#d9abff',size:5}}],{xaxis:{title:{text:'ms'}},yaxis:{title:{text:'ms'}}});
  $('graphsHint').textContent=`${packets.length} records · ${acc.unique_payload_bytes.client+acc.unique_payload_bytes.server} unique payload bytes (retransmission overlap counted once)`;
 }
-for(const id of ['metricsCard','httpsCard','transactionsCard','rankingCard','recoveryCard','integrityCard','triageCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
+for(const id of ['metricsCard','httpsCard','transactionsCard','rankingCard','recoveryCard','integrityCard','triageCard','simCard','diagnosisCard','exchangeFingerprintCard','activityCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
 makeCollapsible('bounceCard',true);
 installGraphPromoteButtons();setGraphsVisible(false);restorePanelLayout();$('resetPanels').onclick=resetPanelLayout;
 $('prevStream').onclick=()=>stepStream(-1);$('nextStream').onclick=()=>stepStream(1);
@@ -941,6 +986,7 @@ if(rttSpread&&!rttSpread.insufficient){
 }$('serialize').innerHTML=frameBytes?`${(frameBytes*8/(rate*1000)).toFixed(2)} <small>ms / ${frameBytes} B</small>`:'—';$('bdp').innerHTML=rtt?`${(rate*1000*rtt/8/1000).toFixed(1)} <small>kB</small>`:'—';$('meta').textContent=`Effective capture side: ${captureSide}${flow.capture_side!==captureSide?' (handshake said: '+flow.capture_side+')':''}${flow.handshake_legs_ms?' ['+flow.handshake_legs_ms.join(' / ')+' ms]':''}. RTT source: ${override>0?'manual override':flow.rtt_source}. ${flow.note}`;
  showRecovery(flow.retransmissions);
  showTriage(flow.triage,rtt,rate);
+ if(typeof PacketTrainSim!=='undefined')PacketTrainSim.load(flow,rtt,rate,captureSide);
  showPattern(flow.pattern);showHttps(flow.https);showTransactions(flow.transactions);showIntegrity(flow.integrity);showDiagnostics(flow.diagnosis,flow.exchange_fingerprints);showSlicing(flow.slicing);renderGraphs();showPosition(flow.position);showPhases(flow.phases);showSymptoms(flow.symptoms);showFingerprint(flow.fingerprint);loadPlayback();
  const facts=[trace.mss?.length?'Advertised MSS: '+trace.mss.join(' / ')+' B':'MSS unavailable',trace.large_capture_records?`${trace.large_capture_records} large capture records (GRO/LRO or jumbo)`:'',trace.first_flight_packets?`First data flight: ${trace.first_flight_packets} captured records / ${trace.first_flight_bytes.toLocaleString()} B`:'',`${trace.retransmissions||0} retransmissions · ${trace.sack_packets||0} SACK records · ${trace.psh_packets||0} PSH records`];$('facts').textContent=facts.filter(Boolean).join('  •  ');$('packetCount').previousElementSibling.textContent='Captured TCP records';
  const burst=trace.burst||{};
