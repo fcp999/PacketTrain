@@ -124,7 +124,7 @@ function renderComparison(box,d,other,stream,near){
   note('Downstream follows the selected capture order. An unmatched first copy with a matched retry is consistent with loss between capture points if both captures are complete. Up to eight frames per side. Unequal copy counts may reflect offload, loss or visibility. A unique TCP timestamp can distinguish repeated copies but cannot prove delivery.');
  }
  heading(raw?'Signed capture deltas':'Directional transit estimates');
- note('Showing '+d.samples.length+' of '+d.unique_matches+' exact pairs. Click a point to locate the pair in the ladder. Dashed endpoint legs are schematic.');
+ note('Showing '+d.samples.length+' of '+d.unique_matches+' exact pairs. Click a point to locate the pair in the ladder. Dashed endpoint legs are schematic. Select an A frame here or open a B frame in a new tab.');
  const plotEl=cmpNode(box,'div','','cmpPlot'),nav=cmpNode(box,'div','','controls'),ladder=cmpNode(box,'div','','cmpLadder');
  let pos=0;
  const selected=cmpNode(box,'div','','controls');
@@ -139,26 +139,26 @@ function renderComparison(box,d,other,stream,near){
   nav.firstChild.disabled=pos===0;nav.lastChild.disabled=pos===d.samples.length-1;
   ladder.replaceChildren();
   const start=Math.max(0,Math.min(pos-4,d.samples.length-10)),items=d.samples.slice(start,start+10);
-  const canvas=svg('svg',{viewBox:'0 0 960 '+(50+items.length*42),role:'group','aria-label':'Paired frames in capture A order'},ladder);
+  const canvas=svg('svg',{viewBox:'0 0 960 '+(50+items.length*50),role:'group','aria-label':'Paired frames in capture A order'},ladder);
   const textAt=(x,y,t,color='#cee3eb')=>{const node=svg('text',{x,y,fill:color,'text-anchor':'middle','font-size':13},canvas);node.textContent=t;return node};
   ['Client','Capture '+origin,'Capture '+far,'Server'].forEach((title,i)=>{
-   const x=60+i*280;textAt(x,20,title);svg('line',{x1:x,x2:x,y1:30,y2:40+items.length*42,stroke:'#476678'},canvas);
+   const x=60+i*280;textAt(x,20,title);svg('line',{x1:x,x2:x,y1:30,y2:40+items.length*50,stroke:'#476678'},canvas);
   });
   items.forEach((s,i)=>{
-   const y=52+i*42,forward=s.direction==='out',color=forward?'#76d8cc':'#daafff';
-   if(start+i===pos)svg('rect',{x:0,y:y-18,width:960,height:41,fill:'#34637c',opacity:.38},canvas);
+   const y=56+i*50,forward=s.direction==='out',color=forward?'#76d8cc':'#daafff';
+   if(start+i===pos)svg('rect',{x:0,y:y-23,width:960,height:48,fill:'#34637c',opacity:.38},canvas);
    for(const [a,b] of [[60,340],[340,620],[620,900]]){
-    const left=y+(a-60)/70*(forward?1:-1),right=y+(b-60)/70*(forward?1:-1);
+    const left=y+(a-480)/70*(forward?1:-1),right=y+(b-480)/70*(forward?1:-1);
     svg('line',{x1:a,x2:b,y1:left,y2:right,stroke:color,'stroke-width':1.6,'stroke-dasharray':a===340?'none':'4 5'},canvas);
     const x=forward?b:a,tip=forward?right:left;
     svg('path',{d:'M'+x+' '+tip+' l'+(forward?-9:9)+' -4 v8 z',fill:color},canvas);
    }
-   textAt(185,y-5,'+'+num(s.time_ms)+' ms',color);
-   textAt(480,y-6,num(s.value_ms)+' ms',color);
-   textAt(765,y-6,s.length+' B',color);
+   textAt(185,y-11,'+'+num(s.time_ms)+' ms',color);
+   textAt(480,y-9,num(s.value_ms)+' ms',color);
+   textAt(765,y-11,s.length+' B',color);
    for(const [side,x] of [[origin,340],[far,620]]){
     const id=side==='A'?s.frame_a:s.frame_b;
-    const node=textAt(x,y+22,side+' #'+id+(side==='B'?' ↗':''));node.style.cursor='pointer';
+    const node=textAt(x,y+19,side+' #'+id);node.style.cursor='pointer';node.style.textDecoration='underline';
     node.onclick=()=>{select(start+i);selected.children[side==='A'?0:1].click()};
    }
   });
