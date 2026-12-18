@@ -4,6 +4,7 @@ from collections import defaultdict
 from flask import abort
 
 from .integrity import endpoints, capture_integrity
+from .root_causes import rank_causes
 from .triage import analyze as analyze_triage
 from .decode import slicing_report
 from .behavior import classify_stream
@@ -194,7 +195,7 @@ def stream_detail(packets, stream):
     transactions = analyze_transactions(group, https, rtt, side)
     spread = build_rtt_distribution(group)
     delayed_ack = delayed_ack_nagle_analysis(group, mss[0] if mss else 1460)
-    return {"summary": summary, "rtt_ms": round(rtt, 2) if rtt is not None else None,
+    result = {"summary": summary, "rtt_ms": round(rtt, 2) if rtt is not None else None,
             "rtt_source": source, "capture_side": side, "position": position,
             "triage": analyze_triage(accounting_input, tcp_detail, window),
             "integrity": capture_integrity(accounting_input, summary["role_basis"]),
@@ -211,5 +212,5 @@ def stream_detail(packets, stream):
             "receiver_window": window,
             "https": https, "transactions": transactions, "slicing": slicing_report(group),
             "note": "Incoming timestamps are arrival times at the capture point. One-way time is estimated as RTT/2; choose the capture side manually if the handshake is ambiguous."}
-
-
+    result["diagnosis"]["ranking"] = rank_causes(result)
+    return result
