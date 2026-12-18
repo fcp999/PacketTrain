@@ -271,6 +271,24 @@ and may be cut short by capture boundaries. Payload totals include repeated
 bytes. Different capture positions, user behavior and workloads can change
 these measurements. Missing evidence displays as N/A.
 
+## Troubleshooting reports
+
+Load a stream and open **Export troubleshooting report** above the analysis
+panels. Add optional analyst notes. **Download HTML** saves a self-contained
+report that opens offline. **Preview / print PDF** opens the same report in
+another tab. Use the browser print dialog to save a PDF.
+
+Metrics and findings cover the full stream, independent of playback overrides.
+The ladder focuses on the selected frame, then a selected interval, then the
+longest client-to-server turn if available. It shows up to eight records and
+marks omitted records. Frame filters refer to the original capture. Reports
+include up to ten entries per evidence section and three recovery groups.
+
+The report is built in the browser. Packet contents, reassembled payloads
+and decoded application names are excluded. Filenames, IP addresses and ports
+require opting in. Review free-text notes and TCP metadata before sharing.
+Changing streams clears the notes and resets the identity option.
+
 ## Run with Docker
 
 ```bash
