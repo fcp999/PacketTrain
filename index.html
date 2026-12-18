@@ -117,8 +117,17 @@ a.wfRow:hover,a.wfRow:focus{background:#1c3545}
 #reportCard summary{font-weight:650;cursor:pointer;color:#83e4ce}
 #reportCard .controls{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:12px}
 #reportNotes{display:block;width:100%;padding:10px;background:#091822;color:inherit;border:1px solid #345062;border-radius:6px;font:inherit;resize:vertical}
+#causeCard{margin:12px 0}
+#causeLeads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:12px}
+#causeLeads article{background:#0b1923;border-left:3px solid #446275;padding:12px}
+#causeLeads article:first-child{border-color:#65debf}
+#causeLeads strong{color:#c4eee9}
+#causeLeads small{color:#f3be75;margin-left:12px}
+#causeLeads p{margin:7px 0;color:#b9cfdc}
+.causeLinks{display:flex;flex-wrap:wrap;gap:6px}
+.causeLinks button{font-size:12px;margin-top:10px;padding:4px 8px}
 </style></head><body><main>
-<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.24.0</div></div></header>
+<header><div><div class="small subtitle">PACKET ANALYSIS LAB</div><h1>PACKET<span>TRAIN</span></h1></div><div class="header-badges"><a href="/topology" class="badge" id="trafficMapLink">Traffic map</a><div class="badge">PCAP flow explorer</div><div class="badge" id="appVersion" title="PacketTrain application version">v0.25.0</div></div></header>
 <section class="toolbar"><label>Capture from /pcaps<select id="file"></select></label><button id="refresh">↻ Refresh files</button><label class="streams">TCP stream<select id="stream"></select></label><div class="stream-nav"><button id="prevStream" type="button" title="Previous TCP stream" aria-label="Previous TCP stream">‹</button><button id="nextStream" type="button" title="Next TCP stream" aria-label="Next TCP stream">›</button><button id="load">Load flow</button></div><button id="resetPanels" type="button" title="Restore original panel positions" disabled>Reset layout</button><label>Capture point<select id="side"><option value="auto">Auto-detect</option><option value="client">Near client</option><option value="server">Near server</option></select></label><label>RTT override (ms)<input id="rttOverride" type="number" min="0.001" step="0.1" placeholder="Measured RTT" style="width:140px"></label></section>
 <div id="status" class="status">Choose a capture to begin.</div><div id="priorityPanels" aria-label="Promoted analysis panels"></div>
 <details class="card" id="reportCard" hidden>
@@ -132,6 +141,10 @@ a.wfRow:hover,a.wfRow:focus{background:#1c3545}
 <span role="status" id="reportStatus"></span>
 </div>
 </details>
+<section class="card" id="causeCard" hidden>
+<h2>Root-cause leads</h2>
+<div id="causeLeads"></div><p class="hint small" id="causeBasis"></p>
+</section>
 <section class="card" id="rankingCard" hidden><h2>Capture priorities</h2>
 <p class="hint small" id="rankingNote"></p>
 <div class="table-wrap"><table class="packet-table"><thead><tr><th>Stream</th><th>Score</th><th>Endpoints</th><th>Records</th><th>Why inspect</th></tr></thead><tbody id="rankingRows"></tbody></table></div>
@@ -508,7 +521,46 @@ function showIntegrity(report){
   rows.append(row);
  }
 }
+function showCauseRanking(ranking){
+ const host=$('causeLeads');
+ host.replaceChildren();
+ $('causeCard').hidden=!ranking;
+ if(!ranking)return;
+ $('causeBasis').textContent=ranking.basis;
+ if(!ranking.leads.length){
+  host.textContent='No clear lead in this stream. Check the symptom interval and compare with a known-good session.';
+  return;
+ }
+ for(const [i,lead] of ranking.leads.entries()){
+  const row=document.createElement('article');
+  const add=(tag,text)=>{
+   const node=document.createElement(tag);
+   node.textContent=text;row.append(node);return node;
+  };
+  add('strong',(i+1)+' · '+lead.area+' · '+lead.kind);
+  add('small',lead.strength);
+  add('p',lead.evidence+' '+lead.caveat);
+  add('div','Next check · '+lead.check);
+  const links=add('div','');links.className='causeLinks';
+  if(lead.interval){
+   const [a,b]=lead.interval;
+   evidenceButton(links,a+' to '+b+' ms',()=>{
+    stop();setTime(a);setSelection(null,a,b);
+    $('rangeNote').textContent=lead.kind+' · '+a+' to '+b+' ms';
+    $('bounceCard').scrollIntoView({block:'start'});
+   });
+  }
+  for(const id of lead.frames)evidenceButton(links,'Frame '+id,()=>{
+   const p=flow.packets.find(p=>p.frame===id);
+   if(!p)return;
+   clearSelection();$('rangeNote').textContent='Full conversation';selectPacket(p);
+   $('packetDetailCard').scrollIntoView({block:'center'});
+  });
+  host.append(row);
+ }
+}
 function showDiagnostics(d, groups){
+ showCauseRanking(d?.ranking);
  $('diagnosisCard').hidden=!d;$('diagnosisRows').replaceChildren();
  if(d){
   $('diagnosisLimit').textContent=d.basis;
@@ -993,7 +1045,7 @@ function renderGraphs(){const has=flow&&flow.accounting;setGraphsVisible(!!has);
  plot('gRtt',[{x:rttOut.map(p=>p[0]),y:rttOut.map(p=>p[1]),name:'client \u2192 server',mode:'markers',marker:{color:'#93D500',size:5}},{x:rttIn.map(p=>p[0]),y:rttIn.map(p=>p[1]),name:'server \u2192 client',mode:'markers',marker:{color:'#d9abff',size:5}}],{xaxis:{title:{text:'ms'}},yaxis:{title:{text:'ms'}}});
  $('graphsHint').textContent=`${packets.length} records · ${acc.unique_payload_bytes.client+acc.unique_payload_bytes.server} unique payload bytes (retransmission overlap counted once)`;
 }
-for(const id of ['metricsCard','httpsCard','transactionsCard','rankingCard','recoveryCard','integrityCard','triageCard','simCard','diagnosisCard','exchangeFingerprintCard','activityCard','waterfallCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
+for(const id of ['metricsCard','httpsCard','transactionsCard','causeCard','rankingCard','recoveryCard','integrityCard','triageCard','simCard','diagnosisCard','exchangeFingerprintCard','activityCard','waterfallCard','compareCard','slicingCard','positionCard','phaseCard','symptomCard','fpCard','patternCard','motionCard','packetDetailCard','graphsCard','payloadCard','packetEventsCard'])makeCollapsible(id,false);
 makeCollapsible('bounceCard',true);
 installGraphPromoteButtons();setGraphsVisible(false);restorePanelLayout();$('resetPanels').onclick=resetPanelLayout;
 $('prevStream').onclick=()=>stepStream(-1);$('nextStream').onclick=()=>stepStream(1);

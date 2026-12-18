@@ -79,6 +79,15 @@ const tcpReport = (() => {
         '<p>'+esc(r.evidence)+'</p>'+filter(r.frames||[])+'</article>').join('')+
       (list.length>limit?'<p>Showing the first '+limit+' of '+list.length+' entries.</p>':'');
   }
+  function rankedLeads(ranking){
+    if(!ranking)return '';
+    const rows=ranking.leads.map((lead,i)=>({
+      ...lead,kind:(i+1)+' · '+lead.area+' · '+lead.kind,
+      evidence:lead.evidence+' '+lead.caveat+' Next check · '+lead.check
+    }));
+    return evidence('Root-cause leads',rows,'No clear lead in this stream.')+
+      '<p>'+esc(ranking.basis)+'</p>';
+  }
   function recovery(report){
     if(!report?.recovery?.length)return '';
     return '<h2>Repeated sequence ranges</h2><p>Showing '+Math.min(3,report.recovery.length)+' of '+num(report.recovery_count)+' groups. Elapsed time runs from original record to observed acknowledgment.</p>'+
@@ -114,7 +123,7 @@ const tcpReport = (() => {
       stat('Estimated RTT',ms(data.rtt_ms))+stat('Retransmission flags',num(data.facts.retransmissions))+'</div>'+
       '<p>Capture side · '+esc(data.capture_side)+' · RTT source · '+esc(data.rtt_source)+' · Endpoint roles based on '+esc(data.integrity.role_basis)+'. Estimates exclude playback overrides.</p>'+
       (notes.trim()?'<h2>Analyst notes</h2><p class="notes">'+esc(notes)+'</p>':'')+
-      timing(data.triage.timing)+ladder(focus)+
+      rankedLeads(data.diagnosis.ranking)+timing(data.triage.timing)+ladder(focus)+
       '<p>Use these Wireshark display filters on the original capture. Frame numbers are specific to that file. PacketTrain stream IDs can differ from Wireshark stream numbers.</p>'+
       evidence('Capture integrity',data.integrity.issues,'No warnings detected. Completeness is unverified.')+
       evidence('Diagnostic evidence',data.diagnosis.findings,'No configured rule fired. A healthy flow is not guaranteed.')+

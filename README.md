@@ -271,6 +271,30 @@ and may be cut short by capture boundaries. Payload totals include repeated
 bytes. Different capture positions, user behavior and workloads can change
 these measurements. Missing evidence displays as N/A.
 
+## Root-cause leads
+
+Select a stream to see the strongest lead for each relevant area. Click the
+time range to inspect the chart or a frame to open the packet. The report
+includes the same ranking, alternative explanations and next checks.
+
+The order is an investigation priority. A one-sided trace or reversed
+timestamps block attribution. Otherwise, observed receiver constraints
+rank above corroborated TCP recovery, possible explanations and capture
+cautions. Longer evidence intervals break ties. These intervals may overlap.
+No score estimates the probability of fault or the time a fix would save.
+
+* **Client and server** use the endpoint advertising zero receive space.
+  A long turn is a weaker clue. The longest turn per direction must reach
+  250 ms and at least four estimated RTTs when available. Tentative roles,
+  missing segments, truncation and overlapping transport signals limit
+  attribution. Client pauses can reflect user behavior.
+* **Network** covers recovery and variable ACK timing. Duplicate ACK or
+  SACK evidence before a repeat and a subsequent ACK strengthen recovery
+  evidence. Reordering and capture gaps can mimic loss. Already acknowledged,
+  DSACK-associated and flagged spurious repeats are excluded as loss leads.
+* **Capture quality** highlights visibility and timing limitations.
+  The Capture integrity panel retains the full list.
+
 ## Troubleshooting reports
 
 Load a stream and open **Export troubleshooting report** above the analysis
