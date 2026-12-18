@@ -45,3 +45,35 @@ flow.triage.timing={duration_ms:null,rows:[],reason:'Timestamp reversal'};
 assert.ok(build(flow).includes('Timestamp reversal'));
 assert.deepEqual(frames({}),[1]);
 """], cwd=Path(__file__).resolve().parents[1], check=True, timeout=10)
+
+
+@pytest.mark.skipif(not shutil.which("node") or not shutil.which("tshark"),
+                    reason="requires Node.js and TShark")
+def test_original_frame_filters_in_tshark():
+    import json
+    import re
+    from packettrain.accounting import stream_detail
+    from packettrain.decode import read_capture
+
+    root = Path(__file__).resolve().parents[1]
+    capture = root / "tests" / "fixtures" / "tcp_edge_cases.pcap"
+    packets = read_capture(capture)
+    stream = packets[0]["stream"]
+    data = stream_detail(packets, stream)
+    html = subprocess.run(
+        ["node", "-e", """
+const report=require('./packettrain/static/report');
+const flow=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+process.stdout.write(report.build(flow,{selection:{frame:flow.packets[0].frame}}));
+"""], cwd=root, input=json.dumps(data), text=True, capture_output=True,
+        check=True, timeout=10).stdout
+    filters = re.findall(r"<code>([^<]+)</code>", html)
+    assert filters
+    for expression in set(filters):
+        selected = subprocess.run(
+            ["tshark", "-n", "-r", str(capture), "-Y", expression,
+             "-T", "fields", "-e", "frame.number"],
+            text=True, capture_output=True, check=True, timeout=15).stdout
+        frames = {int(n) for n in selected.split()}
+        assert frames == {int(n) for n in re.findall(r"\d+", expression)}
+        assert frames <= {p["frame"] for p in data["packets"]}
