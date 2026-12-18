@@ -251,6 +251,26 @@ disable drift correction. When alignment fails, the graph displays raw
 signed B-minus-A deltas. The ladder is schematic and sampled independently
 in each direction. The capture size limits still apply.
 
+## Performance baseline
+
+Under **Compare captures**, choose a known-good Capture B. **Find baseline
+in B** compares A to B streams with the same inferred server address and port
+and half to twice the observed TCP payload bytes. A zero-byte stream matches
+other zero-byte streams. Within one capture A is excluded. Relax either
+filter when appropriate for a server pool or changing workload.
+
+The table shows A minus each reference median. The nearest-rank 95th
+percentile appears at 20 or more observations. Example buttons select
+actual B streams by lifetime rank. With an even sample the lower middle
+example may differ from the numeric median. **Use Stream B directly**
+bypasses the filters. The detailed comparison uses independent capture
+estimates and the same timing categories as the stream analysis.
+
+A shared port can cover many applications. TCP lifetimes include idle time
+and may be cut short by capture boundaries. Payload totals include repeated
+bytes. Different capture positions, user behavior and workloads can change
+these measurements. Missing evidence displays as N/A.
+
 ## Run with Docker
 
 ```bash
