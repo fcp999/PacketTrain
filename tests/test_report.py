@@ -30,7 +30,7 @@ const html=build(flow,{notes:'<script>alert(1)</script>',file:'private.pcap'});
 for(const value of ['192.0.2.1','2001:db8','private.pcap','PRIVATE_PAYLOAD','PRIVATE_NAME',
                      '<img','<script','Original #null','NaN'])
   assert.ok(!html.includes(value),value);
-for(const value of ['&lt;script&gt;','Content-Security-Policy','frame.number in {1, 3}',
+for(const value of ['&lt;script&gt;','Content-Security-Policy','frame.number in {1 3}',
                      'frame.number == 15','intervening records omitted','Unavailable','Seq 2'])
   assert.ok(html.includes(value),value);
 const disclosed=build(flow,{file:'<private>.pcap',identity:true});

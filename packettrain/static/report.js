@@ -10,7 +10,7 @@ const tcpReport = (() => {
   function filter(frames){
     const list=ids(frames);
     if(!list.length)return '';
-    const expr=list.length===1?'frame.number == '+list[0]:'frame.number in {'+list.join(', ')+'}';
+    const expr=list.length===1?'frame.number == '+list[0]:'frame.number in {'+list.join(' ')+'}';
     return '<code>'+expr+'</code>';
   }
   function context(flow,selection){
