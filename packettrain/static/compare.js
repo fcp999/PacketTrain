@@ -178,3 +178,117 @@ function renderComparison(box,d,other,stream,near){
   plotEl.on('plotly_click',e=>select(e.points[0].customdata));
  }else plotEl.hidden=true;
 }
+
+// Baseline comparison does not require the same session or aligned clocks.
+window.resetBaseline=(()=>{
+  let generation=0;
+  const summary=$('baseSummary'),detail=$('baseDetail');
+  function reset(){
+    generation++;
+    summary.replaceChildren();detail.replaceChildren();
+    $('baseLoad').disabled=$('baseDirect').disabled=false;
+  }
+  function fmt(v){
+    if(v==null)return 'N/A';
+    if(v!==0&&Math.abs(v)<.001)return Number(v.toPrecision(3)).toString();
+    return v.toLocaleString('en-US',{maximumFractionDigits:3});
+  }
+  function delta(a,b){
+    if(a==null||b==null)return 'N/A';
+    const diff=a-b;
+    return (diff>0?'+':'')+fmt(diff)+(b>0?' ('+fmt(100*diff/b)+'%)':'');
+  }
+  function table(parent,headers){
+    const t=cmpNode(parent,'table','','baseTable');
+    const head=t.createTHead().insertRow();
+    for(const h of headers)cmpNode(head,'th',h);
+    const body=t.createTBody();
+    return cells=>{
+      const row=body.insertRow();
+      for(const c of cells)row.insertCell().textContent=c;
+    };
+  }
+  function renderSummary(d,a,file){
+    if(!d.count){
+      summary.textContent='No matches in '+file+'. Try a wider match or select Stream B directly.';
+      return;
+    }
+    cmpNode(summary,'p','Stream A #'+a.id+' · '+a.server+' port '+a.server_port+' · '+fmt(d.count)+
+      (d.count===1?' reference stream in ':' reference streams in ')+file+(d.count<20?' · Fewer than 20 samples. P95 withheld.':''));
+    const row=table(summary,['Metric','Selected A','Median B','P95 B','A − median B']);
+    for(const [key,label] of [['duration_ms','Lifetime (ms)'],['bytes','Payload (B)'],['packets','Packets']]){
+      const s=d.stats[key];
+      row([label,fmt(a[key]),fmt(s.median),fmt(s.p95),delta(a[key],s.median)]);
+    }
+    const examples=cmpNode(summary,'div','','cmpCandidate');
+    cmpNode(examples,'span','Inspect a B stream by lifetime');
+    for(const r of d.examples)
+      evidenceButton(examples,r.label+' #'+r.id+' · '+fmt(r.duration_ms)+' ms',()=>run(r.id));
+  }
+  function renderDetail(a,b,file){
+    const link=cmpNode(detail,'a','Open '+file+' stream #'+b.summary.id+' in a new tab');
+    link.href=location.pathname+'?'+new URLSearchParams({file,stream:b.summary.id});
+    link.target='_blank';link.rel='noopener';
+    cmpNode(detail,'p','A #'+a.summary.id+' · '+a.summary.server+' port '+a.summary.server_port+
+      ' · B #'+b.summary.id+' · '+b.summary.server+' port '+b.summary.server_port);
+    if(a.summary.server!==b.summary.server||a.summary.server_port!==b.summary.server_port)
+      cmpNode(detail,'p','Different server endpoints. Confirm these sessions exercise the same service.');
+    cmpNode(detail,'p','Capture side and RTT source · A '+a.capture_side+' / '+a.rtt_source+
+      ' · B '+b.capture_side+' / '+b.rtt_source+'. Timing differences can reflect capture position and workload.');
+    const row=table(detail,['Metric','Selected A','Reference B','A − B']);
+    const metric=(name,read)=>{
+      const x=read(a),y=read(b);
+      row([name,fmt(x),fmt(y),delta(x,y)]);
+    };
+    metric('Lifetime (ms)',d=>d.summary.duration_ms);
+    metric('Payload (B)',d=>d.summary.bytes);
+    metric('Estimated RTT (ms)',d=>d.rtt_ms);
+    metric('TCP handshake (ms)',d=>d.handshake_legs_ms?d.handshake_legs_ms[0]+d.handshake_legs_ms[1]:null);
+    metric('Retransmission flags',d=>d.facts.retransmissions);
+    for(const [dir,label] of [['out','Client'],['in','Server']]){
+      const sender=d=>d.triage.directions.find(r=>r.direction===dir);
+      metric(label+' goodput (Mbps)',d=>sender(d)?.goodput_mbps);
+      metric(label+' sender · peer window (B)',d=>sender(d)?.median_window);
+    }
+    const timing=(d,key)=>d.triage.timing.rows.find(r=>r.label===key);
+    metric('Longest client → server turn (ms)',d=>timing(d,'Client to server turn')?.longest_ms);
+    const labels=new Set([...a.triage.timing.rows,...b.triage.timing.rows].map(r=>r.label));
+    for(const key of labels)metric(key+' (ms)',d=>timing(d,key)?.duration_ms);
+    cmpNode(detail,'p','N/A indicates missing evidence. Turn times include network delay. RTT uses capture estimates, independent of playback overrides.','hint small');
+  }
+  async function run(id){
+    const a=flow,file=$('compareFile').value,same=file===$('file').value;
+    const group=id==null;
+    if(group)reset();
+    detail.replaceChildren();
+    if(!file||!a||String(a.summary.id)!==$('stream').value){
+      detail.textContent='Load stream A and choose capture B first.';return;
+    }
+    if(!group&&(!/^\d{1,8}$/.test(id)||(same&&Number(id)===a.summary.id))){
+      detail.textContent='Choose a different reference stream.';return;
+    }
+    const token=++generation,valid=()=>token===generation&&flow===a&&file===$('compareFile').value;
+    const target=group?summary:detail;
+    const params=new URLSearchParams({file});
+    if(group){
+      params.set('port',a.summary.server_port);
+      if($('baseMatch').value==='server')params.set('server',a.summary.server);
+      if($('baseSize').checked)params.set('size',a.summary.bytes);
+      if(same)params.set('exclude',a.summary.id);
+    }else params.set('stream',id);
+    target.textContent=group?'Finding reference streams…':'Analyzing reference stream…';
+    $('baseLoad').disabled=$('baseDirect').disabled=true;
+    try{
+      const d=await workspaceApi(BASE+'/api/baseline?'+params,valid);
+      if(!valid()||!d)return;
+      target.replaceChildren();
+      if(group)renderSummary(d,a.summary,file);
+      else renderDetail(a,d,file);
+    }catch(e){if(valid())target.textContent=e.message}
+    finally{if(valid())$('baseLoad').disabled=$('baseDirect').disabled=false}
+  }
+  $('baseSize').onchange=$('baseMatch').onchange=reset;
+  $('baseLoad').onclick=()=>run(null);
+  $('baseDirect').onclick=()=>run($('compareStream').value);
+  return reset;
+})();

@@ -17,6 +17,7 @@ from packettrain.ranking import rank_streams, packet_counts
 from packettrain.integrity import endpoints
 from packettrain.accounting import stream_detail, summarize
 from packettrain.behavior import classify_stream
+from packettrain.baseline import population
 from packettrain.config import EXTENSIONS, FIELDS, MAX_BYTES, MAX_PACKETS, capture_dir, capture_path  # noqa: F401
 from packettrain.decode import (decimal, flag_bits, flag_set, num, parse_rows,
                                read_capture, read_capture_with_follow, slicing_report)
@@ -177,6 +178,36 @@ def compare():
         abort(404,"Comparison stream not found")
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         abort(422,"Comparison failed: "+str(exc))
+
+
+@app.get("/api/baseline")
+def baseline():
+    path = capture_path(request.args.get("file", ""))
+    args = request.args
+    for key, digits in (("stream", 8), ("exclude", 8), ("port", 5), ("size", 16)):
+        if key in args and not re.fullmatch(r"[0-9]{1,%d}" % digits, args[key]):
+            abort(400, "Invalid baseline " + key)
+    if "stream" not in args and ("port" not in args or int(args["port"]) > 65535):
+        abort(400, "Choose a valid server port")
+    try:
+        indexed = indexing.supported(path)
+        if indexed:
+            state = indexing.request_index(path)
+            if state["state"] != "ready":
+                return jsonify(state), (202 if state["state"] == "indexing" else 422)
+        if "stream" in args:
+            stream = int(args["stream"])
+            detail = stream_detail(_comparison_packets(path, stream), stream)
+            return jsonify({key: detail[key] for key in (
+                "summary", "rtt_ms", "rtt_source", "capture_side", "triage", "facts",
+                "handshake_legs_ms")})
+        rows = indexing.stream_summaries(path) if indexed else summarize(read_capture(path))
+        return jsonify(population(rows, args.get("server"), int(args["port"]),
+                                  args.get("size", type=int), args.get("exclude", type=int)))
+    except KeyError:
+        abort(404, "Baseline stream not found")
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        abort(422, "Baseline analysis failed: " + str(exc))
 
 
 @app.get("/api/conversation-payload")

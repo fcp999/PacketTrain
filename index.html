@@ -67,6 +67,13 @@ body.lessonPlaying #canvas{pointer-events:none}
 #compareOutput summary{padding:7px;cursor:pointer;color:#ffc886}
 .cmpCandidate{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:5px;border-bottom:1px solid #29404c}
 .cmpPlot{height:315px}
+#baseDetail,#baseSummary{overflow:auto;font-variant-numeric:tabular-nums}
+#compareCard .baseTable{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}
+.baseTable th,.baseTable td{padding:7px;text-align:right;border-bottom:1px solid #29404c}
+.baseTable :first-child{text-align:left}
+.baseTable td:nth-child(2){color:#82e2ce}
+.baseTable td:last-child{color:#fac482}
+#baseDetail a{color:#88ceff}
 .cmpLadder{overflow:auto;background:#0c1b24;border-radius:10px;margin:10px 0}
 .cmpLadder svg{display:block;width:100%;min-width:760px}
 .cmpLadder text{paint-order:stroke;stroke:#0c1b24;stroke-width:4px}
@@ -170,7 +177,17 @@ body.lessonPlaying #canvas{pointer-events:none}
 <section class="card" id="activityCard"><h2>Capture-wide activity</h2><div class="controls"><label><input type="checkbox" id="activityClient" checked>Selected client only</label><button id="loadActivity">Load timeline</button></div><div id="activityNote" class="hint small"></div><div id="activityPlot"></div></section>
 <section class="card" id="compareCard"><h2>Compare captures</h2><div class="controls"><label>Capture B <select id="compareFile"></select></label><button id="findPeer">Find matching streams</button>
 <label>Capture A is nearer <select id="compareNear"><option value="out">Client</option><option value="in">Server</option></select></label>
-<label>Stream B <input id="compareStream" type="number" min="0" step="1" value="0"></label><label>Clock B − A (ms, optional) <input id="compareOffset" type="number" step="any" placeholder="Unknown"></label><button id="runCompare">Compare selected flow</button></div><div id="compareOutput" class="small"></div></section>
+<label>Stream B <input id="compareStream" type="number" min="0" step="1" value="0"></label><label>Clock B − A (ms, optional) <input id="compareOffset" type="number" step="any" placeholder="Unknown"></label><button id="runCompare">Compare selected flow</button></div><div id="compareOutput" class="small"></div>
+<h3>Performance baseline</h3>
+<p class="hint small">Use Capture B as the reference for the selected stream in A. Sessions can be unrelated. The baseline uses captured TCP lifetimes, including idle time. Payload totals include repeats.</p>
+<div class="controls">
+<label>Match <select id="baseMatch"><option value="server">Server IP and port</option><option value="port">Server port only</option></select></label>
+<label><input type="checkbox" checked id="baseSize">Half to twice the payload bytes</label>
+<button id="baseLoad">Find baseline in B</button><button id="baseDirect">Use Stream B directly</button>
+</div>
+<div id="baseSummary" aria-live="polite"></div>
+<div id="baseDetail" aria-live="polite"></div>
+</section>
 <section class="card slicing-card" id="slicingCard" hidden><div class="tag" id="slicingTag"></div><h2>Capture slicing detected</h2><p id="slicingDetail"></p><p class="small" id="slicingAdvice"></p></section>
 <section class="card pos-card" id="positionCard" hidden><div class="tag" id="positionTag"></div><h2>Capture position</h2><p id="positionSide"></p><ul id="positionEvidence"></ul><p class="small hint" id="positionLimit"></p></section>
 <section class="card phase-card" id="phaseCard" hidden><h2>Behaviour phases</h2><div class="hint small" id="phaseMeta"></div><div class="table-wrap"><table class="packet-table"><thead><tr><th>#</th><th>Phase</th><th>Start</th><th>Duration</th><th>Records</th><th>Evidence</th></tr></thead><tbody id="phaseRows"></tbody></table></div><p class="small hint" id="phaseLimit"></p></section>
@@ -473,6 +490,7 @@ function showDiagnostics(d, groups){
 }
 let workspaceRequest=0,comparisonRequest=0;
 function resetComparison(){
+ window.resetBaseline?.();
  comparisonRequest++;
  const chart=$('compareOutput').querySelector('.cmpPlot');
  if(chart?.data&&window.Plotly)Plotly.purge(chart);
